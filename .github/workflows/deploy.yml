@@ -112,7 +112,8 @@ jobs:
           flutter build web \
             --release \
             --base-href "/arinacare/" \
-            --dart-define=APP_ENV=production
+            --dart-define=APP_ENV=production \
+            --web-content-hash
 
           echo "✅ Build complete"
           ls -la build/web/

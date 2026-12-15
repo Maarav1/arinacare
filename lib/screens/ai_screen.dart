@@ -33,7 +33,7 @@ class _AIScreenState extends State<AIScreen>
   bool _usingGeminiAPI = false;
   FocusNode? _inputFocusNode;
 
-  late BannerAd _bannerAd;
+  BannerAd? _bannerAd;
   InterstitialAd? _interstitialAd;
   bool _isBannerAdLoaded = false;
   bool _isInterstitialAdLoaded = false;
@@ -66,10 +66,11 @@ class _AIScreenState extends State<AIScreen>
   // Header rotation (instant, every 5 minutes).
   Timer? _headerRotateTimer;
   int _headerRotation = 0;
-  static const int _headerChipCount = 11;
+  static const int _headerChipCount = 10;
 
   bool _forceNewConversation = false;
   String? _activeConversationId;
+  bool _isSavingConversation = false;
 
   String _currentStreamText = '';
   StreamSubscription<String>? _streamSubscription;
@@ -87,12 +88,12 @@ class _AIScreenState extends State<AIScreen>
   bool _hasPartialResponse = false;
   String _partialResponseOnError = '';
 
-    String _selectedModel = 'gemini-2.5-flash';
+  String _selectedModel = 'gemini-3.5-flash-lite';
   final List<GeminiModel> _availableModels = [
     // ── Gemini ─────────────────────────────────────────────
     GeminiModel(
-      id: 'gemini-2.5-flash',
-      name: 'Gemini 2.5 Flash',
+      id: 'gemini-3.5-flash-lite',
+      name: 'Gemini 3.5 Flash',
       description: 'Best price-performance',
       priority: 'Recommended',
       bestFor: 'Most applications',
@@ -109,56 +110,11 @@ class _AIScreenState extends State<AIScreen>
       provider: 'gemini',
     ),
     GeminiModel(
-      id: 'gemini-3.1-flash-lite-preview',
-      name: 'Gemini 3.1 Flash-Lite',
-      description: 'Stable workhorse, low latency',
-      priority: 'Balanced',
-      bestFor: 'General use',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-3.5-flash-lite',
-      name: 'Gemini 3.5 Flash',
-      description: 'Latest 3.x Flash, 1M context',
-      priority: 'Recommended',
-      bestFor: 'Most applications',
-      isRecommended: true,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-3.5-transcribe',
-      name: 'Gemini 3.5 Transcribe',
-      description: 'Audio transcription-focused',
-      priority: 'Specialized',
-      bestFor: 'Transcription tasks',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-3.6-flash',
-      name: 'Gemini 3.6 Flash',
-      description: 'Preview Flash, 1M context',
-      priority: 'Preview',
-      bestFor: 'Testing newest capabilities',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-3.7-flash',
-      name: 'Gemini 3.7 Flash',
-      description: 'Preview Flash, 1M context',
-      priority: 'Preview',
-      bestFor: 'Testing newest capabilities',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
       id: 'gemini-4-hydrogen',
       name: 'Gemini 4 Hydrogen',
-      description: 'Newest preview, 1M context',
-      priority: 'Preview',
-      bestFor: 'Cutting-edge testing',
+      description: 'Frontier intelligence (Requires Paid Tier)',
+      priority: 'Premium',
+      bestFor: 'Complex coding & science',
       isRecommended: false,
       provider: 'gemini',
     ),
@@ -171,33 +127,17 @@ class _AIScreenState extends State<AIScreen>
       isRecommended: false,
       provider: 'gemini',
     ),
+
     GeminiModel(
-      id: 'gemini-flash-lite-latest',
-      name: 'Gemini Flash-Lite (latest)',
-      description: 'Rolling alias for newest Flash-Lite',
-      priority: 'Auto',
-      bestFor: 'Always-current lightweight model',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-flash-latest',
-      name: 'Gemini Flash (latest)',
-      description: 'Rolling alias for newest Flash',
-      priority: 'Auto',
-      bestFor: 'Always-current Flash model',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemini-3-flash-preview',
-      name: 'Gemini 3 Flash Preview',
-      description: 'Preview Flash, 1M context',
+      id: 'gemma-4',
+      name: 'Gema',
+      description: 'experimental',
       priority: 'Preview',
-      bestFor: 'Testing newest capabilities',
+      bestFor: 'Experimental robotics',
       isRecommended: false,
       provider: 'gemini',
     ),
+
 
     // ── Groq ───────────────────────────────────────────────
     GeminiModel(
@@ -215,98 +155,6 @@ class _AIScreenState extends State<AIScreen>
       description: 'Compact open-weight, ultra-low cost',
       priority: 'Budget',
       bestFor: 'Simple tasks, high volume',
-      isRecommended: false,
-      provider: 'groq',
-    ),
-
-    // ── Mistral ────────────────────────────────────────────
-    GeminiModel(
-      id: 'mistral-large-latest',
-      name: 'Mistral Large',
-      description: 'Flagship, strong reasoning & multilingual',
-      priority: 'Recommended',
-      bestFor: 'Complex tasks, coding, multilingual',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'mistral-small-latest',
-      name: 'Mistral Small',
-      description: 'Cost-efficient, low latency',
-      priority: 'Budget',
-      bestFor: 'Classification, translation, support',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'codestral-latest',
-      name: 'Codestral (Mistral)',
-      description: 'Code-focused flagship',
-      priority: 'Code',
-      bestFor: 'Code generation & completion',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'mistral-code-latest',
-      name: 'Mistral Code',
-      description: 'Code-specialized model',
-      priority: 'Code',
-      bestFor: 'Code generation',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'mistral-code-fim-latest',
-      name: 'Mistral Code FIM',
-      description: 'Fill-in-the-middle code model',
-      priority: 'Code',
-      bestFor: 'Inline code completion',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'ministral-14b-2512',
-      name: 'Ministral 14B (2512)',
-      description: 'Mid-size Ministral, December release',
-      priority: 'Balanced',
-      bestFor: 'General tasks',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'ministral-3b-2512',
-      name: 'Ministral 3B (2512)',
-      description: 'Small Ministral, December release',
-      priority: 'Budget',
-      bestFor: 'Fast lightweight tasks',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'ministral-3b-latest',
-      name: 'Ministral 3B (latest)',
-      description: 'Rolling alias for small Ministral',
-      priority: 'Auto',
-      bestFor: 'Always-current small model',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'ministral-8b-2512',
-      name: 'Ministral 8B (2512)',
-      description: 'Compact Ministral, December release',
-      priority: 'Balanced',
-      bestFor: 'Everyday tasks',
-      isRecommended: false,
-      provider: 'mistral',
-    ),
-    GeminiModel(
-      id: 'allam-2-7b',
-      name: 'Codestral (2508)',
-      description: 'August 2025 Codestral release',
-      priority: 'Code',
-      bestFor: 'Code generation',
       isRecommended: false,
       provider: 'groq',
     ),
@@ -491,7 +339,7 @@ class _AIScreenState extends State<AIScreen>
       final ctx = _messageKeys[i].currentContext;
       if (ctx == null) continue;
       final box = ctx.findRenderObject() as RenderBox?;
-      if (box == null) continue;
+      if (box == null || !box.attached || !box.hasSize) continue;
       final pos = box.localToGlobal(Offset.zero);
 
       const topThreshold = 60.0;
@@ -578,8 +426,10 @@ class _AIScreenState extends State<AIScreen>
     _profileVersion.dispose();
 
     if (_isMobile) {
-      _bannerAd.dispose();
+      _bannerAd?.dispose();
+      _bannerAd = null;
       _interstitialAd?.dispose();
+      _interstitialAd = null;
     }
   }
 
@@ -623,17 +473,23 @@ class _AIScreenState extends State<AIScreen>
   }
 
   void _loadBannerAd() {
-    _bannerAd = BannerAd(
+    final banner = BannerAd(
       size: AdSize.banner,
       adUnitId: 'ca-app-pub-1472609237394607/7118264698',
       listener: BannerAdListener(
         onAdLoaded: (ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           setState(() {
             _isBannerAdLoaded = true;
           });
         },
         onAdFailedToLoad: (ad, error) {
           ad.dispose();
+          _bannerAd = null;
+          if (!mounted) return;
           setState(() {
             _isBannerAdLoaded = false;
           });
@@ -641,7 +497,8 @@ class _AIScreenState extends State<AIScreen>
       ),
       request: const AdRequest(),
     );
-    _bannerAd.load();
+    _bannerAd = banner;
+    banner.load();
   }
 
   void _loadInterstitialAd() {
@@ -650,6 +507,10 @@ class _AIScreenState extends State<AIScreen>
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           _interstitialAd = ad;
           _isInterstitialAdLoaded = true;
           _setupInterstitialAdListeners();
@@ -668,13 +529,17 @@ class _AIScreenState extends State<AIScreen>
         ad.dispose();
         _interstitialAd = null;
         _isInterstitialAdLoaded = false;
-        _loadInterstitialAd();
+        if (mounted) {
+          _loadInterstitialAd();
+        }
       },
       onAdFailedToShowFullScreenContent: (ad, error) {
         ad.dispose();
         _interstitialAd = null;
         _isInterstitialAdLoaded = false;
-        _loadInterstitialAd();
+        if (mounted) {
+          _loadInterstitialAd();
+        }
       },
     );
   }
@@ -703,11 +568,13 @@ class _AIScreenState extends State<AIScreen>
 
   Widget _buildBannerAd() {
     if (kIsWeb) return const SizedBox.shrink();
-    if (!_isBannerAdLoaded) return const SizedBox.shrink();
+    if (!_isBannerAdLoaded || _bannerAd == null) {
+      return const SizedBox.shrink();
+    }
     return Container(
       height: 50,
       margin: const EdgeInsets.only(bottom: 8),
-      child: AdWidget(ad: _bannerAd),
+      child: AdWidget(ad: _bannerAd!),
     );
   }
 
@@ -724,6 +591,7 @@ class _AIScreenState extends State<AIScreen>
         if (mounted) {
           setState(() {
             _selectedImages.add(bytes);
+            _updateSendButtonState();
           });
         }
       }
@@ -736,6 +604,7 @@ class _AIScreenState extends State<AIScreen>
     if (mounted) {
       setState(() {
         _selectedImages.removeAt(index);
+        _updateSendButtonState();
       });
     }
   }
@@ -752,7 +621,9 @@ class _AIScreenState extends State<AIScreen>
       _messageKeys.clear();
       _activeErrorIndex = null;
       _currentStreamText = '';
+      _isStreaming = false;
       _selectedImages.clear();
+      _updateSendButtonState();
       _currentThinkingProcess = '';
       _isThinkingComplete = false;
       _isThinkingPhase = false;
@@ -781,6 +652,7 @@ class _AIScreenState extends State<AIScreen>
   }
 
   String _getConversationPreview(String conversationId) {
+    if (!Hive.isBoxOpen('chat_messages')) return 'Untitled chat';
     final messages =
         _chatBox.values
             .where((m) => m.conversationId == conversationId)
@@ -795,7 +667,7 @@ class _AIScreenState extends State<AIScreen>
     return '${text.substring(0, 80)}...';
   }
 
-  Future<void> _deleteConversation(String conversationId) async {
+  Future<bool> _deleteConversation(String conversationId) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder:
@@ -820,7 +692,7 @@ class _AIScreenState extends State<AIScreen>
           ),
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true) return false;
 
     try {
       final messagesToDelete =
@@ -837,15 +709,17 @@ class _AIScreenState extends State<AIScreen>
       for (final conv in conversationsToDelete) {
         await conv.delete();
       }
-      if (_activeConversationId == conversationId) {
+      if (_activeConversationId == conversationId && mounted) {
         setState(() {
           _messages.clear();
           _messageKeys.clear();
+          _activeErrorIndex = null;
           _activeConversationId = null;
           _currentStreamText = '';
           _currentThinkingProcess = '';
           _isThinkingComplete = false;
           _isThinkingPhase = false;
+          _currentTopic = '';
           _currentVisibleTurn = 1;
         });
       }
@@ -858,6 +732,7 @@ class _AIScreenState extends State<AIScreen>
           ),
         );
       }
+      return true;
     } catch (e) {
       if (kDebugMode) print('❌ Error deleting conversation: $e');
       if (mounted) {
@@ -869,12 +744,17 @@ class _AIScreenState extends State<AIScreen>
           ),
         );
       }
+      return false;
     }
   }
 
   Future<void> _loadChatHistoryForModel(String modelId) async {
     if (!_enableHistory) return;
-    if (_isHiveLoading) return;
+    if (_isHiveLoading ||
+        !Hive.isBoxOpen('conversations') ||
+        !Hive.isBoxOpen('chat_messages')) {
+      return;
+    }
 
     try {
       final allConversations =
@@ -903,6 +783,7 @@ class _AIScreenState extends State<AIScreen>
           setState(() {
             _messages.clear();
             _messageKeys.clear();
+            _activeErrorIndex = null;
             for (final msg in messages) {
               _messages.add(
                 ChatMessage(
@@ -943,6 +824,7 @@ class _AIScreenState extends State<AIScreen>
       } else {
         if (mounted) {
           setState(() {
+            _activeErrorIndex = null;
             _activeConversationId = null;
             _currentTopic = '';
             _currentVisibleTurn = 1;
@@ -1034,7 +916,9 @@ class _AIScreenState extends State<AIScreen>
     List<Uint8List>? currentImages,
   ) {
     final List<Map<String, dynamic>> contents = [];
-    final userProfiles = _userProfileBox.values;
+    final bool hasProfileBox = Hive.isBoxOpen('user_profile');
+    final userProfiles =
+        hasProfileBox ? _userProfileBox.values : const <UserProfileHive>[];
     final hasUserInfo = userProfiles.isNotEmpty;
     final userName = hasUserInfo ? userProfiles.first.name : '';
     final userInterests = hasUserInfo ? userProfiles.first.interests : '';
@@ -1116,7 +1000,7 @@ GROUNDING & ACCURACY (MANDATORY):
 At the very start of your reply, output a topic tag on its own line in this exact format: [TOPIC: up to 3 words]. Then continue with your normal reply on the next line.''';
     }
 
-        if (_enableThinking) {
+    if (_enableThinking) {
       systemPrompt +=
           '\n\nOUTPUT FORMAT (STRICT): Begin your reply with the literal token THINKING_START. Then write a DETAILED user-facing explanation of your approach: how you understand the request, your plan, the steps you will take, and the checks you will run. This may be several paragraphs and should be as long as the task needs. Then write the literal token THINKING_END. Immediately after THINKING_END, write the COMPLETE final answer (explanations, calculations, equations, examples, tables, conclusions). Never put the final answer inside the thinking block. The thinking block is a user-facing approach summary, not private chain-of-thought — do not include raw internal deliberation, only a clear explanation of what you are doing and why.';
     }
@@ -1132,7 +1016,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       'role': 'model',
       'parts': [
         {
-                    'text':
+          'text':
               'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${_alwaysSearchForAccuracy ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
         },
       ],
@@ -1198,28 +1082,28 @@ At the very start of your reply, output a topic tag on its own line in this exac
     ];
 
     if (currentImages != null && currentImages.isNotEmpty) {
-      String mimeType = 'image/jpeg';
-      if (currentImages.isNotEmpty && currentImages[0].length > 8) {
-        final firstBytes = currentImages[0].sublist(0, 8);
-        if (firstBytes[0] == 0x89 &&
-            firstBytes[1] == 0x50 &&
-            firstBytes[2] == 0x4E &&
-            firstBytes[3] == 0x47) {
-          mimeType = 'image/png';
-        } else if (firstBytes[0] == 0x47 &&
-            firstBytes[1] == 0x49 &&
-            firstBytes[2] == 0x46) {
-          mimeType = 'image/gif';
-        } else if (firstBytes[0] == 0x52 &&
-            firstBytes[1] == 0x49 &&
-            firstBytes[2] == 0x46 &&
-            firstBytes[3] == 0x46) {
-          mimeType = 'image/webp';
-        } else if (firstBytes[0] == 0x42 && firstBytes[1] == 0x4D) {
-          mimeType = 'image/bmp';
-        }
-      }
       for (var imageBytes in currentImages) {
+        String mimeType = 'image/jpeg';
+        if (imageBytes.length > 8) {
+          final firstBytes = imageBytes.sublist(0, 8);
+          if (firstBytes[0] == 0x89 &&
+              firstBytes[1] == 0x50 &&
+              firstBytes[2] == 0x4E &&
+              firstBytes[3] == 0x47) {
+            mimeType = 'image/png';
+          } else if (firstBytes[0] == 0x47 &&
+              firstBytes[1] == 0x49 &&
+              firstBytes[2] == 0x46) {
+            mimeType = 'image/gif';
+          } else if (firstBytes[0] == 0x52 &&
+              firstBytes[1] == 0x49 &&
+              firstBytes[2] == 0x46 &&
+              firstBytes[3] == 0x46) {
+            mimeType = 'image/webp';
+          } else if (firstBytes[0] == 0x42 && firstBytes[1] == 0x4D) {
+            mimeType = 'image/bmp';
+          }
+        }
         currentParts.add({
           'inline_data': {
             'mime_type': mimeType,
@@ -1243,8 +1127,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     void Function(String label)? onActivity,
   }) async* {
     final bool streamMode = _enableStreaming;
-
-   // final bool streamMode = _enableStreaming;
     final provider =
         _availableModels
             .firstWhere((m) => m.id == _selectedModel)
@@ -1253,7 +1135,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
         'https://us-central1-lifematters-c466d.cloudfunctions.net/aiProxy'
         '?model=$_selectedModel&streaming=true&provider=$provider';
     final headers = {'Content-Type': 'application/json'};
-
 
     final contents = _buildSmartContext(prompt, images);
 
@@ -1293,89 +1174,96 @@ At the very start of your reply, output a topic tag on its own line in this exac
       print('📝 Prompt: $prompt');
     }
 
-    final request = http.Request('POST', Uri.parse(url));
-    request.headers.addAll(headers);
-    request.body = jsonEncode(requestBody);
-    final requestStopwatch = Stopwatch()..start();
+    final client = http.Client();
+    try {
+      final request = http.Request('POST', Uri.parse(url));
+      request.headers.addAll(headers);
+      request.body = jsonEncode(requestBody);
+      final requestStopwatch = Stopwatch()..start();
 
-    final streamedResponse = await request.send().timeout(
-      const Duration(seconds: 90),
-      onTimeout: () {
-        throw Exception('Request timed out after 90 seconds');
-      },
-    );
+      final streamedResponse = await client
+          .send(request)
+          .timeout(
+            const Duration(seconds: 90),
+            onTimeout: () {
+              throw Exception('Request timed out after 90 seconds');
+            },
+          );
 
-    if (streamedResponse.statusCode != 200) {
-      final errorBody = await streamedResponse.stream.bytesToString();
-      throw Exception(
-        'API request failed with status ${streamedResponse.statusCode}: $errorBody',
-      );
-    }
-
-    String buffer = '';
-    String fullBufferedText = '';
-
-    await for (final chunk in streamedResponse.stream
-        .timeout(const Duration(seconds: 90))
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())) {
-      if (requestStopwatch.elapsed > const Duration(minutes: 5)) {
-        throw TimeoutException(
-          'The response exceeded the 5-minute time limit.',
+      if (streamedResponse.statusCode != 200) {
+        final errorBody = await streamedResponse.stream.bytesToString();
+        throw Exception(
+          'API request failed with status ${streamedResponse.statusCode}: $errorBody',
         );
       }
-      if (chunk.trim().isEmpty) continue;
 
-      if (chunk.startsWith('data: ')) {
-        final jsonString = chunk.substring(6);
-        if (jsonString == '[DONE]') break;
+      String buffer = '';
+      String fullBufferedText = '';
 
-        try {
-          final jsonData = jsonDecode(jsonString);
-          if (jsonData['candidates'] != null &&
-              jsonData['candidates'].isNotEmpty) {
-            final candidate = jsonData['candidates'][0];
-            if (candidate['groundingMetadata'] != null) {
-              onActivity?.call('🌐 Reviewing web search results...');
-            }
-            if (candidate['content'] != null &&
-                candidate['content']['parts'] != null) {
-              final parts = candidate['content']['parts'];
-              final text =
-                  parts
-                      .where((part) => part is Map && part['text'] is String)
-                      .map((part) => part['text'] as String)
-                      .join();
-              if (text.isNotEmpty) {
-                buffer += text;
+      await for (final chunk in streamedResponse.stream
+          .timeout(const Duration(seconds: 90))
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())) {
+        if (requestStopwatch.elapsed > const Duration(minutes: 5)) {
+          throw TimeoutException(
+            'The response exceeded the 5-minute time limit.',
+          );
+        }
+        if (chunk.trim().isEmpty) continue;
 
-                if (streamMode) {
-                  // Drip the buffer out in small chunks so the user
-                  // sees a "typing" effect rather than a pop.
-                  final drip = buffer;
-                  buffer = '';
-                  // Break into small pieces and yield them with a
-                  // small delay between each.
-                  const chunkSize = 56;
-                  for (int i = 0; i < drip.length; i += chunkSize) {
-                    final end = (i + chunkSize).clamp(0, drip.length);
-                    yield drip.substring(i, end);
-                    await Future.delayed(const Duration(milliseconds: 1));
+        if (chunk.startsWith('data: ')) {
+          final jsonString = chunk.substring(6).trim();
+          if (jsonString == '[DONE]') break;
+
+          try {
+            final jsonData = jsonDecode(jsonString);
+            if (jsonData['candidates'] != null &&
+                jsonData['candidates'].isNotEmpty) {
+              final candidate = jsonData['candidates'][0];
+              if (candidate['groundingMetadata'] != null) {
+                onActivity?.call('🌐 Reviewing web search results...');
+              }
+              if (candidate['content'] != null &&
+                  candidate['content']['parts'] != null) {
+                final parts = candidate['content']['parts'];
+                final text =
+                    parts
+                        .where((part) => part is Map && part['text'] is String)
+                        .map((part) => part['text'] as String)
+                        .join();
+                if (text.isNotEmpty) {
+                  buffer += text;
+
+                  if (streamMode) {
+                    // Drip the buffer out in small chunks so the user
+                    // sees a "typing" effect rather than a pop.
+                    final drip = buffer;
+                    buffer = '';
+                    // Break into small pieces and yield them with a
+                    // small delay between each.
+                    const chunkSize = 56;
+                    for (int i = 0; i < drip.length; i += chunkSize) {
+                      final end = (i + chunkSize).clamp(0, drip.length);
+                      yield drip.substring(i, end);
+                      await Future.delayed(const Duration(milliseconds: 1));
+                    }
+                  } else {
+                    fullBufferedText += buffer;
+                    buffer = '';
                   }
-                } else {
-                  fullBufferedText += buffer;
-                  buffer = '';
                 }
               }
             }
+          } catch (e) {
+            if (kDebugMode) print('⚠️ JSON parsing error: $e');
           }
-        } catch (e) {
-          if (kDebugMode) print('⚠️ JSON parsing error: $e');
         }
       }
-    }
 
-    if (!streamMode) yield fullBufferedText;
+      if (!streamMode) yield fullBufferedText;
+    } finally {
+      client.close();
+    }
   }
 
   /// SINGLE source of truth for showing an error.
@@ -1413,6 +1301,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
   /// Retry replaces the previous error bubble in place. No stacking.
   Future<void> _retryFailedRequest() async {
+    if (_isSendingMessage) return;
     _isRetryCancelled = false;
     if (_lastFailedPrompt == null) {
       final lastUser = _messages.lastWhere(
@@ -1476,7 +1365,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _lastIncompleteResponse = lastIncomplete.text;
       }
     }
-    if (_isContinuingResponse || _lastIncompleteResponse.isEmpty) return;
+    if (_isContinuingResponse ||
+        _isSendingMessage ||
+        _lastIncompleteResponse.isEmpty) {
+      return;
+    }
 
     List<Uint8List>? carryImages;
     if (_messages.isNotEmpty) {
@@ -1494,6 +1387,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     setState(() {
       _isContinuingResponse = true;
       _isSendingMessage = true;
+      _isSendingNotifier.value = true;
       _isStreaming = true;
       _currentThinkingProcess = '';
       _isThinkingComplete = false;
@@ -1526,7 +1420,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           });
           _scheduleAutoScroll();
         },
-                onError: (error) {
+        onError: (error) {
           if (!mounted) return;
           final errorMessage = error.toString();
           final lower = errorMessage.toLowerCase();
@@ -1553,7 +1447,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
             reason = '❌ Network error. Tap Retry.\n\n$errorMessage';
           }
           _showErrorBubble(reason);
-          _resetContinueState();
+          setState(() {
+            _resetContinueState();
+          });
         },
         onDone: () async {
           if (!mounted) return;
@@ -1566,19 +1462,32 @@ At the very start of your reply, output a topic tag on its own line in this exac
             continuation = continuation.substring(overlapLen);
           }
           final continuedResponse = incompleteSnapshot + continuation;
+          final bool stillIncomplete = _checkIfResponseIncomplete(
+            continuedResponse,
+          );
 
           setState(() {
-            _messages.removeWhere((msg) => msg.text == incompleteSnapshot);
-            _messages.add(
-              ChatMessage(
-                text: continuedResponse,
-                isUser: false,
-                timestamp: DateTime.now(),
-              ),
+            final idx = _messages.lastIndexWhere(
+              (msg) => !msg.isUser && msg.text == incompleteSnapshot,
             );
-            _messageKeys.add(GlobalKey());
+            final updatedMsg = ChatMessage(
+              text: continuedResponse,
+              isUser: false,
+              timestamp: DateTime.now(),
+              thinkingProcess:
+                  idx != -1 ? _messages[idx].thinkingProcess : null,
+              thinkingTime: idx != -1 ? _messages[idx].thinkingTime : null,
+              isIncomplete: stillIncomplete,
+            );
+            if (idx != -1) {
+              _messages[idx] = updatedMsg;
+            } else {
+              _messages.add(updatedMsg);
+              _messageKeys.add(GlobalKey());
+            }
             _resetContinueState();
-            _lastIncompleteResponse = '';
+            _lastIncompleteResponse =
+                stillIncomplete ? continuedResponse : '';
           });
           await _saveConversation();
         },
@@ -1586,7 +1495,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
     } catch (e) {
       if (!mounted) return;
       _showErrorBubble('Network error. Tap Retry.');
-      _resetContinueState();
+      setState(() {
+        _resetContinueState();
+      });
     }
   }
 
@@ -1766,7 +1677,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     return _ParsedResponse(thinkingProcess: thinking, finalResponse: answer);
   }
 
-    /// Honest status label. We only know:
+  /// Honest status label. We only know:
   ///  - whether web search grounding fired (real signal),
   ///  - whether reasoning text is arriving (real signal),
   ///  - whether the final answer has started (real signal).
@@ -1821,7 +1732,13 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
   Future<void> _saveConversation() async {
     if (!_enableHistory || _messages.isEmpty) return;
-    if (_isHiveLoading) return;
+    if (_isHiveLoading ||
+        !Hive.isBoxOpen('conversations') ||
+        !Hive.isBoxOpen('chat_messages')) {
+      return;
+    }
+    if (_isSavingConversation) return;
+    _isSavingConversation = true;
     try {
       final currentConversation = await _resolveCurrentConversation();
       currentConversation.lastMessageTimestamp = DateTime.now();
@@ -1875,6 +1792,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
       if (kDebugMode) {
         print('❌ Error saving conversation: $e');
       }
+    } finally {
+      _isSavingConversation = false;
     }
   }
 
@@ -1887,7 +1806,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
       _messageKeys.clear();
       _activeErrorIndex = null;
       _currentStreamText = '';
+      _isStreaming = false;
       _selectedImages.clear();
+      _updateSendButtonState();
       _currentThinkingProcess = '';
       _isThinkingComplete = false;
       _isThinkingPhase = false;
@@ -1932,6 +1853,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _messages.clear();
         _messageKeys.clear();
         _activeErrorIndex = null;
+        _isStreaming = false;
+        _currentStreamText = '';
         for (final msg in messages) {
           _messages.add(
             ChatMessage(
@@ -1958,6 +1881,17 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _currentTopic = conv.title ?? '';
         _currentVisibleTurn = 1;
       });
+
+      final lastAiMsg = _messages.lastWhere(
+        (m) => !m.isUser && m.isIncomplete && !m.isError,
+        orElse:
+            () => ChatMessage(
+              text: '',
+              isUser: false,
+              timestamp: DateTime.now(),
+            ),
+      );
+      _lastIncompleteResponse = lastAiMsg.text;
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scrollController.hasClients) {
@@ -2035,6 +1969,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
     if (mounted) {
       setState(() {
+        _isSendingMessage = true;
+        _isSendingNotifier.value = true;
         _isStreaming = true;
         _currentThinkingProcess = '';
         _isThinkingComplete = false;
@@ -2093,7 +2029,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
               _partialResponseOnError = accumulatedResponse;
               _hasPartialResponse = true;
 
-                            if (_enableThinking) {
+              if (_enableThinking) {
                 final parsed = _parseThinkingResponse(accumulatedResponse);
                 if (parsed.thinkingProcess.isNotEmpty) {
                   _currentThinkingProcess = parsed.thinkingProcess;
@@ -2179,7 +2115,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
                   : '❌ Error: $errorMessage\n\nTap Retry to try again.';
 
           _showErrorBubble(errorText);
-          _resetMessageState();
+          setState(() {
+            _resetMessageState();
+          });
         },
         onDone: () async {
           if (!mounted) return;
@@ -2194,7 +2132,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
               'model error, or an empty stream.\n\n'
               'Check your network and server logs, then tap Retry.',
             );
-            _resetMessageState();
+            setState(() {
+              _resetMessageState();
+            });
             return;
           }
 
@@ -2311,7 +2251,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
       final errorText =
           'Failed to get response: ${e.toString()}\n\n${_retryCount < _maxRetries ? "Tap Retry." : "Max retries reached."}';
       _showErrorBubble(errorText, canRetry: _retryCount < _maxRetries);
-      _resetMessageState();
+      setState(() {
+        _resetMessageState();
+      });
     }
   }
 
@@ -2493,16 +2435,24 @@ At the very start of your reply, output a topic tag on its own line in this exac
     _thinkingPhaseStartedAt = null;
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
-    if (_isSendingMessage && mounted) {
+    if ((_isSendingMessage || _isStreaming) && mounted) {
       setState(() {
         _isSendingMessage = false;
         _isSendingNotifier.value = false;
+        _isStreaming = false;
       });
+    } else {
+      _isSendingMessage = false;
+      _isSendingNotifier.value = false;
+      _isStreaming = false;
     }
   }
 
   void _stopGenerating() {
     final partial = _currentStreamText.trim();
+    final partialThinking = _currentThinkingProcess.trim();
+    final elapsedThinking =
+        partialThinking.isNotEmpty ? _thinkingStopwatch.elapsed : null;
 
     _cancelCurrentStream();
 
@@ -2521,6 +2471,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
             text: partial,
             isUser: false,
             timestamp: DateTime.now(),
+            thinkingProcess:
+                partialThinking.isNotEmpty ? partialThinking : null,
+            thinkingTime: elapsedThinking,
             isIncomplete: true,
           ),
         );
@@ -2547,6 +2500,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _currentStreamText = '';
         _isStreaming = false;
         _selectedImages.clear();
+        _updateSendButtonState();
         _currentThinkingProcess = '';
         _isThinkingComplete = false;
         _isThinkingPhase = false;
@@ -2571,7 +2525,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     );
   }
 
-  Widget _buildChatHistoryScreen() {
+  Widget _buildChatHistoryScreen(VoidCallback onRefresh) {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -2665,7 +2619,14 @@ At the very start of your reply, output a topic tag on its own line in this exac
                           color: Colors.redAccent,
                           size: 18,
                         ),
-                        onPressed: () => _deleteConversation(conversation.id),
+                        onPressed: () async {
+                          final deleted = await _deleteConversation(
+                            conversation.id,
+                          );
+                          if (deleted) {
+                            onRefresh();
+                          }
+                        },
                       ),
                       const Icon(
                         Icons.arrow_forward_ios,
@@ -2688,6 +2649,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   Future<List<ConversationHive>> _loadUniqueConversations() async {
+    if (!Hive.isBoxOpen('conversations')) return const <ConversationHive>[];
     final allConversations =
         _conversationBox.values
             .where((c) => c.modelUsed == _selectedModel)
@@ -2696,24 +2658,14 @@ At the very start of your reply, output a topic tag on its own line in this exac
             (a, b) => b.lastMessageTimestamp.compareTo(a.lastMessageTimestamp),
           );
 
-    final uniqueConversations = <String, ConversationHive>{};
+    // Deduplicate only by conversation ID so distinct chats with identical
+    // opening prompts are never deleted.
+    final uniqueById = <String, ConversationHive>{};
     for (final conv in allConversations) {
-      final preview = _getConversationPreview(conv.id);
-      if (!uniqueConversations.containsKey(preview)) {
-        uniqueConversations[preview] = conv;
-      } else {
-        final messagesToDelete =
-            _chatBox.values
-                .where((msg) => msg.conversationId == conv.id)
-                .toList();
-        for (final msg in messagesToDelete) {
-          await msg.delete();
-        }
-        await conv.delete();
-      }
+      uniqueById.putIfAbsent(conv.id, () => conv);
     }
 
-    return uniqueConversations.values.toList()..sort(
+    return uniqueById.values.toList()..sort(
       (a, b) => b.lastMessageTimestamp.compareTo(a.lastMessageTimestamp),
     );
   }
@@ -3344,17 +3296,21 @@ At the very start of your reply, output a topic tag on its own line in this exac
     final jsCode = """
     (function() {
       function setAccuracySettings() {
-        document.body.style.backgroundColor = '#000000';
-        document.body.style.color = '#ffffff';
+        if (!document.body) return;
+        if (document.body.style.backgroundColor !== 'rgb(0, 0, 0)') {
+          document.body.style.backgroundColor = '#000000';
+        }
+        if (document.body.style.color !== 'rgb(255, 255, 255)') {
+          document.body.style.color = '#ffffff';
+        }
       }
       setAccuracySettings();
-      if (!window.__accuracyObserverInstalled) {
+      if (!window.__accuracyObserverInstalled && document.body) {
         window.__accuracyObserverInstalled = true;
         const observer = new MutationObserver(setAccuracySettings);
         observer.observe(document.body, {
-          childList: true,
-          subtree: true,
           attributes: true,
+          attributeFilter: ['style'],
         });
       }
     })();
@@ -3499,6 +3455,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     if (userTurns.isEmpty) {
+      controller.dispose();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('No turns yet'),
@@ -3618,6 +3575,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
         );
       },
     );
+
+    Future.delayed(const Duration(milliseconds: 300), controller.dispose);
 
     if (!mounted || result == null) return;
     await _jumpToTurn(result);
@@ -4232,9 +4191,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         ValueListenableBuilder<int>(
                                           valueListenable: _profileVersion,
                                           builder: (context, _, __) {
-                                            if (_userProfileBox
-                                                .values
-                                                .isEmpty) {
+                                            if (!Hive.isBoxOpen(
+                                                  'user_profile',
+                                                ) ||
+                                                _userProfileBox
+                                                    .values
+                                                    .isEmpty) {
                                               return GestureDetector(
                                                 onTap: _showProfileDialog,
                                                 child: Container(
@@ -4305,12 +4267,16 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         for (int i = 0; i <= index; i++) {
                                           if (_messages[i].isUser) turnNumber++;
                                         }
-                                        // Try to find the user message that prompted this AI response
+                                        // Find the nearest preceding user message that prompted this AI response
                                         String? promptForThisMsg;
-                                        if (!_messages[index].isUser &&
-                                            index > 0) {
-                                          promptForThisMsg =
-                                              _messages[index - 1].text;
+                                        if (!_messages[index].isUser) {
+                                          for (int k = index - 1; k >= 0; k--) {
+                                            if (_messages[k].isUser) {
+                                              promptForThisMsg =
+                                                  _messages[k].text;
+                                              break;
+                                            }
+                                          }
                                         }
 
                                         return ChatBubbleWithThinking(
@@ -4524,15 +4490,17 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                           fontSize: 14,
                                         ),
                                         maxLines: _inputExpanded ? null : 3,
-                                        minLines: 1,
+                                        minLines: 2,
                                         keyboardType: TextInputType.multiline,
                                         textInputAction:
                                             _inputExpanded
                                                 ? TextInputAction.newline
                                                 : TextInputAction.send,
-                                        onSubmitted: (_) {
-                                          if (!_isSendingMessage) {
-                                            _sendGeminiMessage();
+                                        onSubmitted: (_) async {
+                                          if (!_inputExpanded &&
+                                              !_isSendingMessage &&
+                                              _hasTextOrImages.value) {
+                                            await _sendGeminiMessage();
                                           }
                                         },
                                         decoration: InputDecoration(
@@ -4746,13 +4714,22 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 }
 
-class _ChatHistoryScreen extends StatelessWidget {
-  final Widget Function() buildHistory;
+class _ChatHistoryScreen extends StatefulWidget {
+  final Widget Function(VoidCallback onRefresh) buildHistory;
   const _ChatHistoryScreen({required this.buildHistory});
 
   @override
+  State<_ChatHistoryScreen> createState() => _ChatHistoryScreenState();
+}
+
+class _ChatHistoryScreenState extends State<_ChatHistoryScreen> {
+  @override
   Widget build(BuildContext context) {
-    return buildHistory();
+    return widget.buildHistory(() {
+      if (mounted) {
+        setState(() {});
+      }
+    });
   }
 }
 
@@ -4813,7 +4790,7 @@ class ChatBubbleWithThinking extends StatefulWidget {
   final ChatMessage message;
   final bool enableAutoScroll;
   final int turnNumber;
-  final String? originalPrompt; // <-- ADD THIS
+  final String? originalPrompt;
   final bool showReportButton;
   final VoidCallback? onContinuePressed;
   final VoidCallback? onRetryPressed;
@@ -4824,7 +4801,7 @@ class ChatBubbleWithThinking extends StatefulWidget {
     required this.message,
     this.enableAutoScroll = false,
     this.turnNumber = 0,
-    this.originalPrompt, // <-- ADD THIS
+    this.originalPrompt,
     this.showReportButton = false,
     this.onContinuePressed,
     this.onRetryPressed,
@@ -5579,7 +5556,7 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
           ),
 
           // Report Button (Next to Copy)
-          if (widget.showReportButton) // <-- FIXED: uses widget variable
+          if (widget.showReportButton)
             InkWell(
               onTap: _reportMessage,
               child: Container(

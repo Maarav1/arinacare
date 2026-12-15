@@ -25,6 +25,11 @@ android/app/build/
 android/build/
 
 
+my-release-key.jks
+keystore.properties
+key.properties
+upload-keystore.jks
+
 .dart_tool
 correct-symbols
 node_modules
