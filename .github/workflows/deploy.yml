@@ -29,10 +29,12 @@ jobs:
       # ── Step 1: Clone Repository ───────────────────────────────
       - name: 📥 Clone Repository
         run: |
+          mkdir -p "$GITHUB_WORKSPACE"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           git clone \
             https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/Maarav1/arinacare.git \
-            $GITHUB_WORKSPACE
-          cd $GITHUB_WORKSPACE
+            "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
           git checkout master
           echo "✅ Repository cloned successfully"
           ls -la
@@ -104,6 +106,7 @@ jobs:
       # GEMINI_API_KEY removed — Gemini now uses OAuth2 via Cloud Function proxy
       # NEWS_API_KEY removed — News now proxied via Cloud Function
       # Only Firebase project identifiers remain — these are not secret
+      # --pwa-strategy=none prevents stale flutter_service_worker.js caching
       - name: 🔨 Build Flutter Web Release
         run: |
           export PATH="$HOME/flutter/bin:$PATH"
@@ -111,9 +114,9 @@ jobs:
 
           flutter build web \
             --release \
+            --pwa-strategy=none \
             --base-href "/arinacare/" \
-            --dart-define=APP_ENV=production \
-            --web-content-hash
+            --dart-define=APP_ENV=production
 
           echo "✅ Build complete"
           ls -la build/web/
