@@ -93,8 +93,8 @@ class _AIScreenState extends State<AIScreen>
     // ── Gemini ─────────────────────────────────────────────
     GeminiModel(
       id: 'gemini-3.5-flash-lite',
-      name: 'Gemini 3.5 Flash',
-      description: 'Best price-performance',
+      name: 'Gemini 3.5 Flash-Lite',
+      description: 'Fast & smart (Search grounding requires Paid Tier)',
       priority: 'Recommended',
       bestFor: 'Most applications',
       isRecommended: true,
@@ -112,8 +112,8 @@ class _AIScreenState extends State<AIScreen>
     GeminiModel(
       id: 'gemini-4-hydrogen',
       name: 'Gemini 4 Hydrogen',
-      description: 'Frontier intelligence (Requires Paid Tier)',
-      priority: 'Premium',
+      description: 'Fast frontier model (Free & Paid Tier)',
+      priority: 'Frontier',
       bestFor: 'Complex coding & science',
       isRecommended: false,
       provider: 'gemini',
@@ -127,17 +127,24 @@ class _AIScreenState extends State<AIScreen>
       isRecommended: false,
       provider: 'gemini',
     ),
-
     GeminiModel(
-      id: 'gemma-4',
-      name: 'Gema',
-      description: 'experimental',
-      priority: 'Preview',
-      bestFor: 'Experimental robotics',
+      id: 'gemma-4-31b-it',
+      name: 'Gemma 4 31B',
+      description: 'Open multimodal reasoning (Free Tier)',
+      priority: 'Open',
+      bestFor: 'General reasoning & coding',
       isRecommended: false,
       provider: 'gemini',
     ),
-
+    GeminiModel(
+      id: 'gemma-4-26b-a4b-it',
+      name: 'Gemma 4 26B A4B',
+      description: 'Fast open MoE model (Free Tier)',
+      priority: 'Open',
+      bestFor: 'Low-latency reasoning',
+      isRecommended: false,
+      provider: 'gemini',
+    ),
 
     // ── Groq ───────────────────────────────────────────────
     GeminiModel(
@@ -641,7 +648,13 @@ class _AIScreenState extends State<AIScreen>
     await _loadChatHistoryForModel(newModel);
 
     if (!mounted) return;
-    final modelName = _availableModels.firstWhere((m) => m.id == newModel).name;
+    final modelName =
+        _availableModels
+            .firstWhere(
+              (m) => m.id == newModel,
+              orElse: () => _availableModels.first,
+            )
+            .name;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Switched to: $modelName'),
@@ -913,8 +926,9 @@ class _AIScreenState extends State<AIScreen>
 
   List<Map<String, dynamic>> _buildSmartContext(
     String currentPrompt,
-    List<Uint8List>? currentImages,
-  ) {
+    List<Uint8List>? currentImages, {
+    bool useSearchGrounding = true,
+  }) {
     final List<Map<String, dynamic>> contents = [];
     final bool hasProfileBox = Hive.isBoxOpen('user_profile');
     final userProfiles =
@@ -971,7 +985,7 @@ MATH FORMATTING:
 - Do not wrap formulas in dollar-sign delimiters.
 ''';
 
-    if (_alwaysSearchForAccuracy) {
+    if (useSearchGrounding) {
       systemPrompt += '''
 
 GROUNDING & ACCURACY (MANDATORY):
@@ -1017,7 +1031,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       'parts': [
         {
           'text':
-              'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${_alwaysSearchForAccuracy ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
+              'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${useSearchGrounding ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
         },
       ],
     });
@@ -1121,84 +1135,250 @@ At the very start of your reply, output a topic tag on its own line in this exac
     return text.replaceFirst(RegExp(r'^\s*\[TOPIC:[^\]]*\]\s*\n?'), '');
   }
 
+  bool _isGroundingUnsupportedError(int statusCode, String body) {
+    if (statusCode != 400 && statusCode != 403 && statusCode != 429) {
+      return false;
+    }
+    final lower = body.toLowerCase();
+    return lower.contains('google_search') ||
+        lower.contains('grounding') ||
+        lower.contains('search tool') ||
+        (lower.contains('tool') && lower.contains('not supported')) ||
+        (lower.contains('tool') && lower.contains('free tier'));
+  }
+
+  String _extractUpstreamMessage(String raw) {
+    String extracted = raw;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map) {
+          final nestedMsg = err['message']?.toString() ?? '';
+          try {
+            final nestedDecoded = jsonDecode(nestedMsg);
+            if (nestedDecoded is Map && nestedDecoded['error'] is Map) {
+              extracted =
+                  nestedDecoded['error']['message']?.toString() ?? nestedMsg;
+            } else {
+              extracted = nestedMsg;
+            }
+          } catch (_) {
+            extracted = nestedMsg.isNotEmpty ? nestedMsg : raw;
+          }
+        } else if (err != null) {
+          extracted = err.toString();
+        }
+      }
+    } catch (_) {}
+    return extracted.trim();
+  }
+
+  String _formatFriendlyApiError(Object error) {
+    if (error is _ApiException) {
+      final code = error.statusCode;
+      final detail = error.cleanMessage;
+      final lower = detail.toLowerCase();
+
+      if (code == 429 ||
+          lower.contains('resource_exhausted') ||
+          lower.contains('quota') ||
+          lower.contains('rate limit')) {
+        return '⚠️ Quota or Rate Limit Exceeded (HTTP $code)\n\n'
+            'You hit the free-tier request or token limit for $_selectedModel.\n\n'
+            'Details: $detail';
+      }
+      if (code == 404 ||
+          lower.contains('not_found') ||
+          lower.contains('is not found')) {
+        return '🔍 Model Not Found or Retired (HTTP $code)\n\n'
+            'The model ID "$_selectedModel" is not recognized by the API.\n\n'
+            'Details: $detail';
+      }
+      if (code == 401 ||
+          code == 403 ||
+          lower.contains('permission_denied') ||
+          lower.contains('api key') ||
+          lower.contains('billing') ||
+          lower.contains('paid tier')) {
+        return '🔒 Access / Tier Restriction (HTTP $code)\n\n'
+            'Your API key does not have permission for this model or feature (for example, Paid Tier required).\n\n'
+            'Details: $detail';
+      }
+      if (code == 400) {
+        return '⚠️ Invalid Request for $_selectedModel (HTTP 400)\n\n'
+            'Details: $detail';
+      }
+      if (code == 503 ||
+          code == 500 ||
+          code == 502 ||
+          code == 504 ||
+          lower.contains('unavailable') ||
+          lower.contains('overloaded')) {
+        return '🔥 Server Temporarily Overloaded (HTTP $code)\n\n'
+            'The provider is experiencing high demand. Please try again in a moment.\n\n'
+            'Details: $detail';
+      }
+      return '❌ API Error (HTTP ${code ?? "unknown"})\n\n$detail';
+    }
+
+    final raw = error.toString().replaceFirst('Exception: ', '');
+    final lower = raw.toLowerCase();
+
+    if (error is TimeoutException || lower.contains('timed out')) {
+      return '⏱️ Request Timed Out\n\n'
+          'The server took too long to respond. Check your internet connection and try again.\n\n'
+          'Details: $raw';
+    }
+    if (lower.contains('socketexception') ||
+        lower.contains('clientexception') ||
+        lower.contains('failed host lookup') ||
+        lower.contains('network is unreachable') ||
+        lower.contains('connection refused') ||
+        lower.contains('connection reset') ||
+        lower.contains('connection closed') ||
+        lower.contains('xmlhttprequest error') ||
+        lower.contains('failed to fetch')) {
+      return '📡 Network Error\n\n'
+          'Could not reach the server. Check your Wi-Fi or mobile data connection.\n\n'
+          'Details: $raw';
+    }
+    if (lower.contains('safety') ||
+        lower.contains('prohibited_content') ||
+        lower.contains('recitation') ||
+        lower.contains('blocked')) {
+      return '🛡️ Response Blocked\n\n$raw';
+    }
+
+    return '❌ Error\n\n$raw';
+  }
+
   Stream<String> _streamGeminiResponse(
     String prompt, {
     List<Uint8List>? images,
     void Function(String label)? onActivity,
   }) async* {
     final bool streamMode = _enableStreaming;
-    final provider =
-        _availableModels
-            .firstWhere((m) => m.id == _selectedModel)
-            .provider; // add this field to GeminiModel
+    final modelObj = _availableModels.firstWhere(
+      (m) => m.id == _selectedModel,
+      orElse: () => _availableModels.first,
+    );
+    final provider = modelObj.provider;
     final String url =
         'https://us-central1-lifematters-c466d.cloudfunctions.net/aiProxy'
         '?model=$_selectedModel&streaming=true&provider=$provider';
     final headers = {'Content-Type': 'application/json'};
 
-    final contents = _buildSmartContext(prompt, images);
+    final bool wantSearchTool = _alwaysSearchForAccuracy || _enableWebSearch;
+    final int maxOutTokens =
+        _selectedModel.startsWith('gemma-') ? 32768 : 65536;
 
-    final requestBody = <String, dynamic>{
-      'contents': contents,
-      'generationConfig': {
-        'temperature': _temperature,
-        'topK': 40,
-        'topP': 0.95,
-        'maxOutputTokens': 65536,
-      },
-      'safetySettings': [
-        {
-          'category': 'HARM_CATEGORY_HARASSMENT',
-          'threshold': 'BLOCK_ONLY_HIGH',
+    Future<http.StreamedResponse> sendWithGrounding(
+      http.Client client,
+      bool includeSearchTool,
+    ) async {
+      final contents = _buildSmartContext(
+        prompt,
+        images,
+        useSearchGrounding: includeSearchTool,
+      );
+
+      final requestBody = <String, dynamic>{
+        'contents': contents,
+        'generationConfig': {
+          'temperature': _temperature,
+          'topK': 40,
+          'topP': 0.95,
+          'maxOutputTokens': maxOutTokens,
         },
-        {
-          'category': 'HARM_CATEGORY_HATE_SPEECH',
-          'threshold': 'BLOCK_ONLY_HIGH',
-        },
-        {
-          'category': 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
-          'threshold': 'BLOCK_ONLY_HIGH',
-        },
-        {
-          'category': 'HARM_CATEGORY_DANGEROUS_CONTENT',
-          'threshold': 'BLOCK_ONLY_HIGH',
-        },
-      ],
-      'tools': [
-        {'google_search': {}},
-      ],
-    };
+        'safetySettings': [
+          {
+            'category': 'HARM_CATEGORY_HARASSMENT',
+            'threshold': 'BLOCK_ONLY_HIGH',
+          },
+          {
+            'category': 'HARM_CATEGORY_HATE_SPEECH',
+            'threshold': 'BLOCK_ONLY_HIGH',
+          },
+          {
+            'category': 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+            'threshold': 'BLOCK_ONLY_HIGH',
+          },
+          {
+            'category': 'HARM_CATEGORY_DANGEROUS_CONTENT',
+            'threshold': 'BLOCK_ONLY_HIGH',
+          },
+        ],
+        if (includeSearchTool)
+          'tools': [
+            {'google_search': {}},
+          ],
+      };
+
+      final request = http.Request('POST', Uri.parse(url));
+      request.headers.addAll(headers);
+      request.body = jsonEncode(requestBody);
+
+      return client
+          .send(request)
+          .timeout(
+            const Duration(seconds: 90),
+            onTimeout: () {
+              throw TimeoutException('Request timed out after 90 seconds');
+            },
+          );
+    }
 
     if (kDebugMode) {
-      print('🔗 Sending request, streamMode=$streamMode');
+      print(
+        '🔗 Sending request, model=$_selectedModel, streamMode=$streamMode',
+      );
       print('📝 Prompt: $prompt');
     }
 
     final client = http.Client();
     try {
-      final request = http.Request('POST', Uri.parse(url));
-      request.headers.addAll(headers);
-      request.body = jsonEncode(requestBody);
       final requestStopwatch = Stopwatch()..start();
 
-      final streamedResponse = await client
-          .send(request)
-          .timeout(
-            const Duration(seconds: 90),
-            onTimeout: () {
-              throw Exception('Request timed out after 90 seconds');
-            },
+      var streamedResponse = await sendWithGrounding(client, wantSearchTool);
+
+      // Free-tier Gemini models like gemini-3.5-flash-lite and gemini-4-hydrogen
+      // do not allow Google Search grounding on Free Tier keys. If rejected for
+      // grounding, automatically fall back once without the search tool.
+      if (streamedResponse.statusCode != 200 &&
+          wantSearchTool &&
+          provider == 'gemini') {
+        final firstErrorBody = await streamedResponse.stream.bytesToString();
+        if (_isGroundingUnsupportedError(
+          streamedResponse.statusCode,
+          firstErrorBody,
+        )) {
+          onActivity?.call(
+            '⚡ Retrying without Search grounding (Free Tier)...',
           );
+          streamedResponse = await sendWithGrounding(client, false);
+        } else {
+          throw _ApiException(
+            statusCode: streamedResponse.statusCode,
+            rawBody: firstErrorBody,
+            cleanMessage: _extractUpstreamMessage(firstErrorBody),
+          );
+        }
+      }
 
       if (streamedResponse.statusCode != 200) {
         final errorBody = await streamedResponse.stream.bytesToString();
-        throw Exception(
-          'API request failed with status ${streamedResponse.statusCode}: $errorBody',
+        throw _ApiException(
+          statusCode: streamedResponse.statusCode,
+          rawBody: errorBody,
+          cleanMessage: _extractUpstreamMessage(errorBody),
         );
       }
 
       String buffer = '';
       String fullBufferedText = '';
+      String? blockOrFinishReason;
+      bool receivedAnyText = false;
 
       await for (final chunk in streamedResponse.stream
           .timeout(const Duration(seconds: 90))
@@ -1217,9 +1397,32 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
           try {
             final jsonData = jsonDecode(jsonString);
+            if (jsonData['error'] != null) {
+              throw _ApiException(
+                statusCode:
+                    jsonData['error']['code'] is int
+                        ? jsonData['error']['code'] as int
+                        : null,
+                rawBody: jsonString,
+                cleanMessage: _extractUpstreamMessage(jsonString),
+              );
+            }
+
+            if (jsonData['promptFeedback'] != null &&
+                jsonData['promptFeedback']['blockReason'] != null) {
+              blockOrFinishReason =
+                  'Prompt blocked: ${jsonData['promptFeedback']['blockReason']}';
+            }
+
             if (jsonData['candidates'] != null &&
                 jsonData['candidates'].isNotEmpty) {
               final candidate = jsonData['candidates'][0];
+              if (candidate['finishReason'] != null) {
+                final fr = candidate['finishReason'].toString();
+                if (fr != 'STOP' && fr != 'MAX_TOKENS') {
+                  blockOrFinishReason = 'Stopped by API ($fr)';
+                }
+              }
               if (candidate['groundingMetadata'] != null) {
                 onActivity?.call('🌐 Reviewing web search results...');
               }
@@ -1232,6 +1435,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                         .map((part) => part['text'] as String)
                         .join();
                 if (text.isNotEmpty) {
+                  receivedAnyText = true;
                   buffer += text;
 
                   if (streamMode) {
@@ -1239,8 +1443,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                     // sees a "typing" effect rather than a pop.
                     final drip = buffer;
                     buffer = '';
-                    // Break into small pieces and yield them with a
-                    // small delay between each.
                     const chunkSize = 56;
                     for (int i = 0; i < drip.length; i += chunkSize) {
                       final end = (i + chunkSize).clamp(0, drip.length);
@@ -1255,9 +1457,14 @@ At the very start of your reply, output a topic tag on its own line in this exac
               }
             }
           } catch (e) {
+            if (e is _ApiException) rethrow;
             if (kDebugMode) print('⚠️ JSON parsing error: $e');
           }
         }
+      }
+
+      if (!receivedAnyText && blockOrFinishReason != null) {
+        throw Exception(blockOrFinishReason);
       }
 
       if (!streamMode) yield fullBufferedText;
@@ -1398,6 +1605,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     });
 
     final String incompleteSnapshot = _lastIncompleteResponse;
+    bool streamFailed = false;
 
     try {
       String accumulatedResponse = '';
@@ -1420,39 +1628,18 @@ At the very start of your reply, output a topic tag on its own line in this exac
           });
           _scheduleAutoScroll();
         },
+        cancelOnError: true,
         onError: (error) {
+          streamFailed = true;
           if (!mounted) return;
-          final errorMessage = error.toString();
-          final lower = errorMessage.toLowerCase();
-          String reason;
-          if (lower.contains('429') ||
-              lower.contains('resource_exhausted') ||
-              lower.contains('rate limit') ||
-              lower.contains('quota')) {
-            reason = '⚠️ Rate limit or quota exceeded.\n\n$errorMessage';
-          } else if (lower.contains('503') ||
-              lower.contains('high demand') ||
-              lower.contains('unavailable')) {
-            reason = '⚠️ Model temporarily unavailable.\n\n$errorMessage';
-          } else if (lower.contains('404') ||
-              lower.contains('not found') ||
-              lower.contains('does not exist')) {
-            reason = '⚠️ Model not found.\n\n$errorMessage';
-          } else if (lower.contains('401') ||
-              lower.contains('403') ||
-              lower.contains('invalid api key') ||
-              lower.contains('permission')) {
-            reason = '⚠️ Authentication failed.\n\n$errorMessage';
-          } else {
-            reason = '❌ Network error. Tap Retry.\n\n$errorMessage';
-          }
+          final reason = _formatFriendlyApiError(error);
           _showErrorBubble(reason);
           setState(() {
             _resetContinueState();
           });
         },
         onDone: () async {
-          if (!mounted) return;
+          if (!mounted || streamFailed) return;
           String continuation = accumulatedResponse;
           final overlapLen = _findOverlapLength(
             incompleteSnapshot,
@@ -1486,15 +1673,14 @@ At the very start of your reply, output a topic tag on its own line in this exac
               _messageKeys.add(GlobalKey());
             }
             _resetContinueState();
-            _lastIncompleteResponse =
-                stillIncomplete ? continuedResponse : '';
+            _lastIncompleteResponse = stillIncomplete ? continuedResponse : '';
           });
           await _saveConversation();
         },
       );
     } catch (e) {
       if (!mounted) return;
-      _showErrorBubble('Network error. Tap Retry.');
+      _showErrorBubble(_formatFriendlyApiError(e));
       setState(() {
         _resetContinueState();
       });
@@ -1885,11 +2071,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
       final lastAiMsg = _messages.lastWhere(
         (m) => !m.isUser && m.isIncomplete && !m.isError,
         orElse:
-            () => ChatMessage(
-              text: '',
-              isUser: false,
-              timestamp: DateTime.now(),
-            ),
+            () =>
+                ChatMessage(text: '', isUser: false, timestamp: DateTime.now()),
       );
       _lastIncompleteResponse = lastAiMsg.text;
 
@@ -2008,6 +2191,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
     _startAutoScrollTimer();
 
+    bool streamFailed = false;
+
     try {
       String accumulatedResponse = '';
       _streamSubscription = _streamGeminiResponse(
@@ -2016,7 +2201,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         onActivity: (label) {
           if (!mounted) return;
           setState(() {
-            _hasWebSearchGrounding = true;
+            _hasWebSearchGrounding = !label.contains('without Search');
             _currentActivityLabel = label;
           });
         },
@@ -2093,7 +2278,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
             if (kDebugMode) print('⚠️ Stream chunk error: $e');
           }
         },
+        cancelOnError: true,
         onError: (error) async {
+          streamFailed = true;
           if (!mounted) return;
           if (_isRetryCancelled) {
             setState(() {
@@ -2102,35 +2289,23 @@ At the very start of your reply, output a topic tag on its own line in this exac
             });
             return;
           }
-          final errorMessage = error.toString();
-          final isQuotaError =
-              errorMessage.contains('RESOURCE_EXHAUSTED') ||
-              errorMessage.contains('quota') ||
-              errorMessage.contains('rate limit') ||
-              errorMessage.contains('429');
 
-          final errorText =
-              isQuotaError
-                  ? '⚠️ API Quota Exceeded\n\n$errorMessage\n\nPlease wait and try again.'
-                  : '❌ Error: $errorMessage\n\nTap Retry to try again.';
-
+          final errorText = _formatFriendlyApiError(error);
           _showErrorBubble(errorText);
           setState(() {
             _resetMessageState();
           });
         },
         onDone: () async {
-          if (!mounted) return;
+          if (!mounted || streamFailed) return;
 
-          // Detect a stream that completed without delivering any usable text.
+          // Detect a stream that completed with HTTP 200 without delivering any text.
           if (accumulatedResponse.trim().isEmpty &&
               _currentStreamText.trim().isEmpty) {
             _showErrorBubble(
-              '⚠️ Empty API response.\n\n'
-              'The request finished, but the server returned no text.\n'
-              'Possible causes: API/provider failure, proxy issue, blocked response, '
-              'model error, or an empty stream.\n\n'
-              'Check your network and server logs, then tap Retry.',
+              '⚠️ Empty API response (HTTP 200, no text returned).\n\n'
+              'The connection succeeded, but $_selectedModel emitted zero text chunks.\n'
+              'Try switching models or tap Retry.',
             );
             setState(() {
               _resetMessageState();
@@ -2248,8 +2423,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           _messageKeys.add(GlobalKey());
         }
       });
-      final errorText =
-          'Failed to get response: ${e.toString()}\n\n${_retryCount < _maxRetries ? "Tap Retry." : "Max retries reached."}';
+      final errorText = _formatFriendlyApiError(e);
       _showErrorBubble(errorText, canRetry: _retryCount < _maxRetries);
       setState(() {
         _resetMessageState();
@@ -2708,7 +2882,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
                             ),
                             subtitle: Text(
                               _availableModels
-                                  .firstWhere((m) => m.id == _selectedModel)
+                                  .firstWhere(
+                                    (m) => m.id == _selectedModel,
+                                    orElse: () => _availableModels.first,
+                                  )
                                   .name,
                               style: const TextStyle(color: Colors.orange),
                             ),
@@ -2833,7 +3010,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                               style: TextStyle(color: Colors.white),
                             ),
                             subtitle: const Text(
-                              'Force Google Search grounding on every message.',
+                              'Use Google Search grounding (Paid Tier for Gemini 3.5/4).',
                               style: TextStyle(color: Colors.white54),
                             ),
                             value: _alwaysSearchForAccuracy,
@@ -3729,7 +3906,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
   /// to the end. No animation.
   Widget _buildHeaderStrip() {
     final modelName =
-        _availableModels.firstWhere((m) => m.id == _selectedModel).name;
+        _availableModels
+            .firstWhere(
+              (m) => m.id == _selectedModel,
+              orElse: () => _availableModels.first,
+            )
+            .name;
     final topicLabel = _topicForTurn(_currentVisibleTurn);
 
     // Order matters. Jump is between New and History.
@@ -3876,6 +4058,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
             itemBuilder: (context) {
               final currentModel = _availableModels.firstWhere(
                 (m) => m.id == _selectedModel,
+                orElse: () => _availableModels.first,
               );
               return [
                 PopupMenuItem<String>(
@@ -4164,7 +4347,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         ),
                                         const SizedBox(height: 16),
                                         Text(
-                                          'Welcome to ${_availableModels.firstWhere((m) => m.id == _selectedModel).name}',
+                                          'Welcome to ${_availableModels.firstWhere((m) => m.id == _selectedModel, orElse: () => _availableModels.first).name}',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontSize: 20,
@@ -4731,6 +4914,21 @@ class _ChatHistoryScreenState extends State<_ChatHistoryScreen> {
       }
     });
   }
+}
+
+class _ApiException implements Exception {
+  final int? statusCode;
+  final String rawBody;
+  final String cleanMessage;
+
+  _ApiException({
+    required this.statusCode,
+    required this.rawBody,
+    required this.cleanMessage,
+  });
+
+  @override
+  String toString() => cleanMessage;
 }
 
 // UI Models

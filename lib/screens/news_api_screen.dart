@@ -1,8 +1,9 @@
-// news_api_screen.dart - COMPLETELY REWRITTEN WITH FIXES
+// news_api_screen.dart - Fixed, Proxy-First + Mobile .env Fallback & Upgraded UI/UX
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:http/http.dart' as http;
@@ -22,7 +23,7 @@ class ResponsiveWrapper extends StatelessWidget {
   const ResponsiveWrapper({
     super.key,
     required this.child,
-    this.maxWidth = 900,
+    this.maxWidth = 960,
   });
 
   @override
@@ -39,6 +40,21 @@ class ResponsiveWrapper extends StatelessWidget {
       ),
     );
   }
+}
+
+class _NewsFetchException implements Exception {
+  final String message;
+  final int? statusCode;
+  final bool allowEnvFallback;
+
+  _NewsFetchException(
+    this.message, {
+    this.statusCode,
+    this.allowEnvFallback = false,
+  });
+
+  @override
+  String toString() => message;
 }
 
 class NewsApiScreen extends StatefulWidget {
@@ -70,17 +86,28 @@ class Article {
   });
 
   factory Article.fromJson(Map<String, dynamic> json) {
+    final dynamic rawSource = json['source'];
+    String parsedSource = 'Unknown Source';
+    if (rawSource is Map &&
+        rawSource['name']?.toString().trim().isNotEmpty == true) {
+      parsedSource = rawSource['name'].toString().trim();
+    } else if (json['sourceName']?.toString().trim().isNotEmpty == true) {
+      parsedSource = json['sourceName'].toString().trim();
+    }
+
+    final DateTime parsedDate =
+        DateTime.tryParse(json['publishedAt']?.toString() ?? '') ??
+        DateTime.now();
+
     return Article(
-      title: json['title'] ?? 'No title',
-      description: json['description'] ?? 'No description',
-      url: json['url'] ?? '',
-      urlToImage: json['urlToImage'] ?? '',
-      publishedAt: DateTime.parse(
-        json['publishedAt'] ?? DateTime.now().toString(),
-      ),
-      sourceName: json['source']['name'] ?? 'Unknown Source',
-      author: json['author'] ?? 'Unknown Author',
-      content: json['content'] ?? '',
+      title: json['title']?.toString() ?? 'No title',
+      description: json['description']?.toString() ?? '',
+      url: json['url']?.toString() ?? '',
+      urlToImage: json['urlToImage']?.toString() ?? '',
+      publishedAt: parsedDate,
+      sourceName: parsedSource,
+      author: json['author']?.toString() ?? 'Unknown Author',
+      content: json['content']?.toString() ?? '',
     );
   }
 
@@ -99,15 +126,26 @@ class Article {
 }
 
 class _NewsApiScreenState extends State<NewsApiScreen> {
-  // News API configuration
-  String _newsApiKey = '';
-  final String _baseUrl = 'https://newsapi.org/v2';
+  // Primary: Cloud Function proxy. Fallback on mobile: .env NEWS_API_KEY -> direct NewsAPI.
+  static const String _newsProxyUrl =
+      'https://us-central1-lifematters-c466d.cloudfunctions.net/newsProxy';
+  static const String _directBaseUrl = 'https://newsapi.org/v2';
+  static const String _cachePrefsKey = 'news_cache_v2';
+  static const String _bookmarksPrefsKey = 'news_bookmarks_v1';
 
   // Data management
   List<Article> _articles = [];
+  List<Article> _bookmarkedArticles = [];
+  bool _showBookmarksOnly = false;
   bool _isLoading = true;
   bool _hasError = false;
   String _errorMessage = '';
+  int _activeRequestId = 0;
+
+  // Search / filter state
+  bool _isSearching = false;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   // Selected source - DEFAULT TO AL JAZEERA
   String _selectedSource = 'al-jazeera-english';
@@ -118,7 +156,7 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
   Map<String, DateTime> _cacheTimestamps = {};
   final Duration _cacheDuration = const Duration(minutes: 10);
 
-  // ALL WORKING SOURCES (removed NTV and KBC)
+  // ALL SOURCES
   final List<Map<String, dynamic>> _sources = [
     {
       'id': 'al-jazeera-english',
@@ -237,7 +275,7 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
       'country': 'us',
       'hasLiveTV': false,
     },
-    // KENYAN SOURCES - REMOVED NTV AND KBC (they don't work)
+    // KENYAN SOURCES
     {
       'id': 'nation',
       'name': 'Daily Nation',
@@ -266,7 +304,7 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
       'country': 'ke',
       'hasLiveTV': false,
     },
-    // KENYAN TV SOURCES - KEEP ONLY WORKING ONES (Citizen TV and K24 TV)
+    // KENYAN TV SOURCES
     {
       'id': 'citizen-tv',
       'name': 'Citizen TV',
@@ -285,19 +323,34 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     },
   ];
 
-  // Sources with Live TV (for quick access)
   List<Map<String, dynamic>> get _liveTVSources {
     return _sources.where((source) => source['hasLiveTV'] == true).toList();
   }
 
-  // AdMob configuration
+  List<Article> get _filteredArticles {
+    final baseList = _showBookmarksOnly ? _bookmarkedArticles : _articles;
+    if (_searchQuery.trim().isEmpty) return baseList;
+    final q = _searchQuery.trim().toLowerCase();
+    return baseList.where((a) {
+      return a.title.toLowerCase().contains(q) ||
+          a.description.toLowerCase().contains(q) ||
+          a.sourceName.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  bool get _supportsMobileAds =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  // AdMob configuration (Mobile only)
   BannerAd? _bannerAd;
   bool _isBannerAdLoaded = false;
   Timer? _interstitialTimer;
   InterstitialAd? _interstitialAd;
   int _adCounter = 0;
 
-  // WebView for full articles
+  // WebView for full articles (Mobile only)
   bool _showWebView = false;
   bool _isLiveTVMode = false;
   WebViewController? _webViewController;
@@ -314,116 +367,200 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
   @override
   void initState() {
     super.initState();
+    _searchController.addListener(() {
+      if (!mounted) return;
+      setState(() {
+        _searchQuery = _searchController.text;
+      });
+    });
     _initializeApp();
   }
 
   @override
   void dispose() {
+    _searchController.dispose();
     _refreshController.dispose();
     _bannerAd?.dispose();
+    _bannerAd = null;
     _interstitialAd?.dispose();
+    _interstitialAd = null;
     _interstitialTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _initializeApp() async {
-    await _initializeCache();
-    _initializeNewsApi();
-    _initializeAds();
-    await _loadNews();
-    _startInterstitialTimer();
+    await _initializeCacheAndBookmarks();
+    if (_supportsMobileAds) {
+      _initializeAds();
+      _startInterstitialTimer();
+    }
+    if (mounted) {
+      await _loadNews();
+    }
   }
 
-  Future<void> _initializeCache() async {
+  Future<String> _getEnvNewsApiKey() async {
+    if (kIsWeb) return '';
+    try {
+      if (!dotenv.isInitialized) {
+        await dotenv.load(fileName: '.env');
+      }
+      return (dotenv.maybeGet('NEWS_API_KEY') ?? '').trim();
+    } catch (e) {
+      if (kDebugMode) print('dotenv fallback skipped: $e');
+      return '';
+    }
+  }
+
+  Future<void> _initializeCacheAndBookmarks() async {
     try {
       _prefs = await SharedPreferences.getInstance();
-      final cachedData = _prefs!.getString('news_cache');
+
+      final cachedData = _prefs!.getString(_cachePrefsKey);
       if (cachedData != null) {
         final data = json.decode(cachedData);
-        _cacheTimestamps = (data['timestamps'] as Map<String, dynamic>).map(
-          (key, value) => MapEntry(key, DateTime.parse(value as String)),
-        );
+        if (data is Map<String, dynamic>) {
+          final timestamps = data['timestamps'];
+          if (timestamps is Map<String, dynamic>) {
+            _cacheTimestamps = timestamps.map(
+              (key, value) => MapEntry(
+                key,
+                DateTime.tryParse(value.toString()) ?? DateTime(2000),
+              ),
+            );
+          }
+          final storedArticles = data['articles'];
+          if (storedArticles is Map<String, dynamic>) {
+            for (final entry in storedArticles.entries) {
+              final list = entry.value;
+              if (list is List) {
+                _cache[entry.key] =
+                    list
+                        .whereType<Map<String, dynamic>>()
+                        .map(Article.fromJson)
+                        .toList();
+              }
+            }
+          }
+        }
+      }
+
+      final bookmarkStr = _prefs!.getString(_bookmarksPrefsKey);
+      if (bookmarkStr != null) {
+        final decoded = json.decode(bookmarkStr);
+        if (decoded is List) {
+          _bookmarkedArticles =
+              decoded
+                  .whereType<Map<String, dynamic>>()
+                  .map(Article.fromJson)
+                  .toList();
+        }
       }
     } catch (e) {
-      if (kDebugMode) print('Cache initialization error: $e');
+      if (kDebugMode) print('Cache/bookmarks initialization error: $e');
     }
   }
 
-  void _initializeNewsApi() {
-    if (kIsWeb) {
-      // On web: proxy handles the key server-side — no key needed in app
-      _newsApiKey = 'proxy';
-      return;
-    }
-    try {
-      _newsApiKey = dotenv.get('NEWS_API_KEY');
+  bool _isBookmarked(Article article) {
+    return _bookmarkedArticles.any((a) => a.url == article.url);
+  }
 
-      if (_newsApiKey.isEmpty) {
-        setState(() {
-          _hasError = true;
-          _errorMessage =
-              'News API key not configured. Please check your .env file.';
-          _isLoading = false;
-        });
+  Future<void> _toggleBookmark(Article article) async {
+    setState(() {
+      if (_isBookmarked(article)) {
+        _bookmarkedArticles.removeWhere((a) => a.url == article.url);
+      } else {
+        _bookmarkedArticles.insert(0, article);
       }
-    } catch (e) {
-      setState(() {
-        _hasError = true;
-        _errorMessage = 'Failed to load News API configuration.';
-        _isLoading = false;
-      });
+    });
+
+    if (_prefs != null) {
+      await _prefs!.setString(
+        _bookmarksPrefsKey,
+        json.encode(_bookmarkedArticles.map((a) => a.toJson()).toList()),
+      );
     }
+
+    if (!mounted) return;
+    final saved = _isBookmarked(article);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(saved ? 'Saved to bookmarks' : 'Removed from bookmarks'),
+        backgroundColor: saved ? Colors.blueAccent : Colors.grey.shade800,
+        duration: const Duration(seconds: 1),
+      ),
+    );
   }
 
   void _initializeAds() {
-    _bannerAd = BannerAd(
+    if (!_supportsMobileAds) return;
+    final banner = BannerAd(
       adUnitId: 'ca-app-pub-1472609237394607/8084106825',
       request: const AdRequest(),
       size: AdSize.banner,
       listener: BannerAdListener(
         onAdLoaded: (Ad ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           setState(() {
             _isBannerAdLoaded = true;
           });
         },
         onAdFailedToLoad: (Ad ad, LoadAdError error) {
           ad.dispose();
-          Future.delayed(const Duration(seconds: 10), () {
-            if (mounted) _initializeAds();
+          _bannerAd = null;
+          if (!mounted) return;
+          setState(() {
+            _isBannerAdLoaded = false;
+          });
+          Future.delayed(const Duration(seconds: 15), () {
+            if (mounted && _supportsMobileAds) _initializeAds();
           });
         },
       ),
-    )..load();
+    );
+    _bannerAd = banner;
+    banner.load();
 
     _loadInterstitialAd();
   }
 
   void _loadInterstitialAd() {
+    if (!_supportsMobileAds) return;
     InterstitialAd.load(
       adUnitId: 'ca-app-pub-1472609237394607/3819175757',
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (InterstitialAd ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           _interstitialAd = ad;
         },
         onAdFailedToLoad: (LoadAdError error) {
           _interstitialAd = null;
-          Future.delayed(const Duration(seconds: 30), _loadInterstitialAd);
+          Future.delayed(const Duration(seconds: 30), () {
+            if (mounted && _supportsMobileAds) _loadInterstitialAd();
+          });
         },
       ),
     );
   }
 
   void _showInterstitialAd() {
+    if (!_supportsMobileAds) return;
     if (_interstitialAd != null) {
       _interstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
         onAdDismissedFullScreenContent: (InterstitialAd ad) {
           ad.dispose();
-          _loadInterstitialAd();
+          if (mounted) _loadInterstitialAd();
         },
         onAdFailedToShowFullScreenContent: (InterstitialAd ad, AdError error) {
           ad.dispose();
-          _loadInterstitialAd();
+          if (mounted) _loadInterstitialAd();
         },
       );
       _interstitialAd!.show();
@@ -432,6 +569,8 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
   }
 
   void _startInterstitialTimer() {
+    if (!_supportsMobileAds) return;
+    _interstitialTimer?.cancel();
     _interstitialTimer = Timer.periodic(const Duration(minutes: 5), (timer) {
       if (mounted) {
         _showInterstitialAd();
@@ -460,28 +599,135 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     _cache[key] = articles;
     _cacheTimestamps[key] = DateTime.now();
 
+    if (_cacheTimestamps.length > 8) {
+      final oldestEntry = _cacheTimestamps.entries.reduce(
+        (a, b) => a.value.isBefore(b.value) ? a : b,
+      );
+      _cacheTimestamps.remove(oldestEntry.key);
+      _cache.remove(oldestEntry.key);
+    }
+
     if (_prefs != null) {
       final data = {
         'timestamps': _cacheTimestamps.map(
           (k, v) => MapEntry(k, v.toIso8601String()),
         ),
+        'articles': _cache.map(
+          (k, list) => MapEntry(k, list.map((a) => a.toJson()).toList()),
+        ),
       };
-      _prefs!.setString('news_cache', json.encode(data));
+      _prefs!.setString(_cachePrefsKey, json.encode(data));
+    }
+  }
+
+  Future<List<Article>> _fetchArticlesFromUri(Uri uri) async {
+    final http.Response response;
+    try {
+      response = await http.get(uri).timeout(const Duration(seconds: 25));
+    } catch (e) {
+      throw _NewsFetchException(e.toString(), allowEnvFallback: true);
+    }
+
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+      if (data is Map && data['status'] == 'ok') {
+        final List<Article> articles = [];
+        final rawArticles = data['articles'];
+        if (rawArticles is List) {
+          for (var articleJson in rawArticles) {
+            if (articleJson is Map<String, dynamic>) {
+              final article = Article.fromJson(articleJson);
+              if (article.title != '[Removed]' && article.url.isNotEmpty) {
+                articles.add(article);
+              }
+            }
+          }
+        }
+        return articles;
+      }
+      final msg =
+          data is Map
+              ? (data['message'] ?? data['error'] ?? 'API error')
+              : 'API error';
+      throw _NewsFetchException(
+        msg.toString(),
+        statusCode: response.statusCode,
+        allowEnvFallback: false,
+      );
+    }
+
+    String serverMsg = 'Failed to load news (HTTP ${response.statusCode})';
+    try {
+      final errJson = json.decode(response.body);
+      if (errJson is Map && errJson['error'] != null) {
+        serverMsg = errJson['error'].toString();
+      } else if (errJson is Map && errJson['message'] != null) {
+        serverMsg = errJson['message'].toString();
+      }
+    } catch (_) {}
+
+    final bool shouldFallback =
+        response.statusCode == 426 ||
+        response.statusCode == 401 ||
+        response.statusCode == 403 ||
+        response.statusCode >= 500;
+
+    if (response.statusCode == 426) {
+      serverMsg =
+          'NewsAPI returned HTTP 426 (free plan requires paid server tier or mobile .env fallback key).';
+    }
+
+    throw _NewsFetchException(
+      serverMsg,
+      statusCode: response.statusCode,
+      allowEnvFallback: shouldFallback,
+    );
+  }
+
+  Future<List<Article>> _fetchWithProxyThenEnvFallback({
+    required Map<String, String> queryParams,
+    required bool useEverythingEndpoint,
+  }) async {
+    final proxyUri = Uri.parse(
+      _newsProxyUrl,
+    ).replace(queryParameters: queryParams);
+
+    try {
+      return await _fetchArticlesFromUri(proxyUri);
+    } on _NewsFetchException catch (proxyError) {
+      if (!kIsWeb && proxyError.allowEnvFallback) {
+        final envKey = await _getEnvNewsApiKey();
+        if (envKey.isNotEmpty) {
+          final directEndpoint =
+              useEverythingEndpoint
+                  ? '$_directBaseUrl/everything'
+                  : '$_directBaseUrl/top-headlines';
+          final directParams = Map<String, String>.from(queryParams)
+            ..['apiKey'] = envKey;
+          final directUri = Uri.parse(
+            directEndpoint,
+          ).replace(queryParameters: directParams);
+          return await _fetchArticlesFromUri(directUri);
+        }
+      }
+      rethrow;
     }
   }
 
   Future<void> _loadNews({bool isRefresh = false}) async {
-    if (!isRefresh) {
+    final int requestId = ++_activeRequestId;
+
+    if (!isRefresh && mounted) {
       setState(() {
         _isLoading = true;
         _hasError = false;
       });
     }
 
-    // Try cache first (unless refreshing)
     if (!isRefresh) {
       final cached = _getCachedArticles();
-      if (cached != null) {
+      if (cached != null && cached.isNotEmpty) {
+        if (!mounted || requestId != _activeRequestId) return;
         setState(() {
           _articles = cached;
           _isLoading = false;
@@ -491,74 +737,77 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     }
 
     try {
-      if (_newsApiKey.isEmpty) {
-        throw Exception('News API key not configured');
-      }
-
-      String url;
-
-      // Check if it's a search term (Citizen TV, K24 TV)
+      final sourceObj = _sources.firstWhere(
+        (s) => s['id'] == _selectedSource,
+        orElse: () => _sources.first,
+      );
+      final sourceName = sourceObj['name'].toString();
       final isSearchSource =
           _selectedSource == 'citizen-tv' || _selectedSource == 'k24-tv';
 
-      if (kIsWeb) {
-        // ===== WEB: Use Cloud Function proxy =====
-        url =
-            isSearchSource
-                ? 'https://us-central1-lifematters-c466d.cloudfunctions.net/newsProxy?q=${Uri.encodeComponent(_sources.firstWhere((s) => s['id'] == _selectedSource)['name'])}&pageSize=30&sortBy=publishedAt'
-                : 'https://us-central1-lifematters-c466d.cloudfunctions.net/newsProxy?sources=$_selectedSource&pageSize=30';
+      List<Article> articles = [];
+
+      if (isSearchSource) {
+        articles = await _fetchWithProxyThenEnvFallback(
+          queryParams: {
+            'q': sourceName,
+            'pageSize': '30',
+            'sortBy': 'publishedAt',
+          },
+          useEverythingEndpoint: true,
+        );
       } else {
-        // ===== MOBILE: Direct NewsAPI call =====
-        if (isSearchSource) {
-          final sourceName =
-              _sources.firstWhere((s) => s['id'] == _selectedSource)['name'];
-          url =
-              '$_baseUrl/everything?q=$sourceName&apiKey=$_newsApiKey&pageSize=30&sortBy=publishedAt';
-        } else {
-          url =
-              '$_baseUrl/top-headlines?sources=$_selectedSource&apiKey=$_newsApiKey&pageSize=30';
+        try {
+          articles = await _fetchWithProxyThenEnvFallback(
+            queryParams: {'sources': _selectedSource, 'pageSize': '30'},
+            useEverythingEndpoint: false,
+          );
+        } on _NewsFetchException catch (e) {
+          // If the outlet ID is not recognized by NewsAPI (e.g., regional sources),
+          // fall back to keyword search for that outlet's name.
+          if (e.statusCode == 400 ||
+              e.message.toLowerCase().contains('source')) {
+            articles = [];
+          } else {
+            rethrow;
+          }
+        }
+
+        if (articles.isEmpty) {
+          articles = await _fetchWithProxyThenEnvFallback(
+            queryParams: {
+              'q': sourceName,
+              'pageSize': '30',
+              'sortBy': 'publishedAt',
+            },
+            useEverythingEndpoint: true,
+          );
         }
       }
 
-      final response = await http.get(Uri.parse(url));
+      if (!mounted || requestId != _activeRequestId) return;
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
+      _cacheArticles(articles);
 
-        if (data['status'] == 'ok') {
-          List<Article> articles = [];
+      setState(() {
+        _articles = articles;
+        _hasError = false;
+        _isLoading = false;
+      });
 
-          for (var articleJson in data['articles']) {
-            articles.add(Article.fromJson(articleJson));
-          }
-
-          // Cache the results
-          _cacheArticles(articles);
-
-          setState(() {
-            _articles = articles;
-            _hasError = false;
-            _isLoading = false;
-          });
-
-          _adCounter++;
-          if (_adCounter % 3 == 0 && !isRefresh) {
-            _showInterstitialAd();
-          }
-        } else {
-          throw Exception('API Error: ${data['message']}');
-        }
-      } else {
-        throw Exception('Failed to load news: ${response.statusCode}');
+      _adCounter++;
+      if (_adCounter % 3 == 0 && !isRefresh) {
+        _showInterstitialAd();
       }
     } catch (e) {
+      if (!mounted || requestId != _activeRequestId) return;
       setState(() {
         _hasError = true;
-        _errorMessage = e.toString();
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
         _isLoading = false;
       });
     } finally {
-      if (isRefresh) {
+      if (isRefresh && mounted) {
         _refreshController.refreshCompleted();
       }
     }
@@ -568,34 +817,46 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     await _loadNews(isRefresh: true);
   }
 
-  void _changeSource(String sourceId) {
+  void _changeSource(String sourceId, {bool closeDrawer = false}) {
     setState(() {
+      _showBookmarksOnly = false;
       _selectedSource = sourceId;
     });
     _loadNews();
-    Navigator.pop(context);
+    if (closeDrawer && Navigator.canPop(context)) {
+      Navigator.pop(context);
+    }
   }
 
-  // REPLACE WITH THIS
   void _openFullArticle(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Invalid article link'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     if (kIsWeb) {
-      // On web: open article in new browser tab
       try {
-        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+          const SnackBar(
             content: Text('Could not open article'),
             backgroundColor: Colors.red,
-            duration: const Duration(seconds: 3),
+            duration: Duration(seconds: 3),
           ),
         );
       }
       return;
     }
 
-    // On mobile: open in WebView as before
     _isLiveTVMode = false;
     _webViewController =
         WebViewController()
@@ -604,38 +865,45 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
           ..setNavigationDelegate(
             NavigationDelegate(
               onProgress: (int progress) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = progress < 100;
                 });
               },
               onPageStarted: (String url) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = true;
                 });
               },
               onPageFinished: (String url) {
+                if (!mounted) return;
+                setState(() {
+                  _isWebViewLoading = false;
+                });
+              },
+              onWebResourceError: (WebResourceError error) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = false;
                 });
               },
             ),
           )
-          ..loadRequest(Uri.parse(url));
+          ..loadRequest(uri);
 
     setState(() {
       _showWebView = true;
     });
   }
 
-  // REPLACE WITH THIS
   void _openLiveTV(String liveUrl) async {
+    final uri = Uri.tryParse(liveUrl);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) return;
+
     if (kIsWeb) {
-      // On web: open in new browser tab — WebViewController does not work on web
       try {
-        await launchUrl(
-          Uri.parse(liveUrl),
-          mode: LaunchMode.externalApplication,
-        );
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -649,7 +917,6 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
       return;
     }
 
-    // On mobile: open in WebView as before
     _isLiveTVMode = true;
     _webViewController =
         WebViewController()
@@ -658,23 +925,32 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
           ..setNavigationDelegate(
             NavigationDelegate(
               onProgress: (int progress) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = progress < 100;
                 });
               },
               onPageStarted: (String url) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = true;
                 });
               },
               onPageFinished: (String url) {
+                if (!mounted) return;
+                setState(() {
+                  _isWebViewLoading = false;
+                });
+              },
+              onWebResourceError: (WebResourceError error) {
+                if (!mounted) return;
                 setState(() {
                   _isWebViewLoading = false;
                 });
               },
             ),
           )
-          ..loadRequest(Uri.parse(liveUrl));
+          ..loadRequest(uri);
 
     setState(() {
       _showWebView = true;
@@ -699,100 +975,165 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Unable to share article'),
+        const SnackBar(
+          content: Text('Unable to share article'),
           backgroundColor: Colors.red,
-          duration: const Duration(seconds: 2),
+          duration: Duration(seconds: 2),
         ),
       );
     }
   }
 
+  void _copyArticleLink(Article article) {
+    Clipboard.setData(ClipboardData(text: article.url));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Link copied'),
+        backgroundColor: Colors.green,
+        duration: Duration(seconds: 1),
+      ),
+    );
+  }
+
+  String _formatRelativeTime(DateTime publishedAt) {
+    final diff = DateTime.now().difference(publishedAt);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return DateFormat('MMM dd, HH:mm').format(publishedAt);
+  }
+
+  bool _hasValidImageUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
   Widget _buildErrorWidget() {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.error_outline, size: 64, color: Colors.grey),
-          const SizedBox(height: 16),
-          const Text(
-            'Failed to load news',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: const Color(0xFF14161B),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.redAccent.withValues(alpha: 0.3)),
           ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
-            child: Text(
-              _errorMessage,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70),
-            ),
-          ),
-          const SizedBox(height: 20),
-          ElevatedButton(
-            onPressed: _loadNews,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.cloud_off_rounded,
+                  size: 40,
+                  color: Colors.redAccent,
+                ),
               ),
-            ),
-            child: const Text('Retry', style: TextStyle(color: Colors.white)),
+              const SizedBox(height: 16),
+              const Text(
+                'Unable to Load News',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _errorMessage,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 20),
+              ElevatedButton.icon(
+                onPressed: () => _loadNews(isRefresh: true),
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Try Again'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blueAccent,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 12,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildLoadingWidget() {
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: 6,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      itemCount: 5,
       itemBuilder: (context, index) {
         return Container(
           margin: const EdgeInsets.only(bottom: 16),
           decoration: BoxDecoration(
-            color: Colors.grey.shade900,
-            borderRadius: BorderRadius.circular(12),
+            color: const Color(0xFF14161B),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                height: kIsWeb ? 300 : 180, // ← CHANGE THIS LINE
+                height: kIsWeb ? 260 : 185,
                 width: double.infinity,
                 decoration: BoxDecoration(
-                  color: Colors.grey.shade800,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(12),
-                    topRight: Radius.circular(12),
+                  color: Colors.grey.shade800.withValues(alpha: 0.45),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(18),
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
+                      height: 22,
+                      width: 110,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade800.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
                       height: 16,
                       width: double.infinity,
                       decoration: BoxDecoration(
-                        color: Colors.grey.shade800,
-                        borderRadius: BorderRadius.circular(4),
+                        color: Colors.grey.shade800.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                     ),
                     const SizedBox(height: 8),
                     Container(
-                      height: 12,
-                      width: MediaQuery.of(context).size.width * 0.7,
+                      height: 16,
+                      width: MediaQuery.of(context).size.width * 0.65,
                       decoration: BoxDecoration(
-                        color: Colors.grey.shade800,
-                        borderRadius: BorderRadius.circular(4),
+                        color: Colors.grey.shade800.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                     ),
                   ],
@@ -805,57 +1146,246 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     );
   }
 
-  Widget _buildArticleItem(Article article) {
+  Widget _buildSourceQuickStrip() {
+    return Container(
+      height: 50,
+      decoration: BoxDecoration(
+        color: Colors.black,
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        itemCount: _sources.length + 1,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () {
+                setState(() {
+                  _showBookmarksOnly = !_showBookmarksOnly;
+                });
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color:
+                      _showBookmarksOnly
+                          ? Colors.amber.withValues(alpha: 0.22)
+                          : const Color(0xFF161920),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color:
+                        _showBookmarksOnly
+                            ? Colors.amber
+                            : Colors.white.withValues(alpha: 0.1),
+                    width: _showBookmarksOnly ? 1.4 : 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _showBookmarksOnly
+                          ? Icons.bookmark
+                          : Icons.bookmark_border,
+                      size: 14,
+                      color: _showBookmarksOnly ? Colors.amber : Colors.white70,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Saved (${_bookmarkedArticles.length})',
+                      style: TextStyle(
+                        color:
+                            _showBookmarksOnly ? Colors.amber : Colors.white70,
+                        fontSize: 12,
+                        fontWeight:
+                            _showBookmarksOnly
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final source = _sources[index - 1];
+          final id = source['id'].toString();
+          final isSelected = !_showBookmarksOnly && id == _selectedSource;
+          final hasLive = source['hasLiveTV'] == true;
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => _changeSource(id),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color:
+                    isSelected
+                        ? Colors.blueAccent.withValues(alpha: 0.22)
+                        : const Color(0xFF161920),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color:
+                      isSelected
+                          ? Colors.blueAccent
+                          : Colors.white.withValues(alpha: 0.1),
+                  width: isSelected ? 1.4 : 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    source['logo']?.toString() ?? '📰',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    source['name']?.toString() ?? '',
+                    style: TextStyle(
+                      color: isSelected ? Colors.white : Colors.white70,
+                      fontSize: 12,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.w500,
+                    ),
+                  ),
+                  if (hasLive) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: const BoxDecoration(
+                        color: Colors.redAccent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildArticleItem(Article article, {bool isFeatured = false}) {
     final sourceHasLiveTV = _checkIfSourceHasLiveTV(article.sourceName);
+    final bookmarked = _isBookmarked(article);
+    final hasValidImage = _hasValidImageUrl(article.urlToImage);
+    final double imageHeight =
+        kIsWeb ? (isFeatured ? 320 : 250) : (isFeatured ? 225 : 190);
 
     return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: Colors.grey.shade900,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      elevation: 2,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (article.urlToImage.isNotEmpty)
-            ClipRRect(
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(16),
-                topRight: Radius.circular(16),
-              ),
-              child: Stack(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      color: const Color(0xFF14161B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color:
+              isFeatured
+                  ? Colors.blueAccent.withValues(alpha: 0.35)
+                  : Colors.white.withValues(alpha: 0.08),
+          width: 1,
+        ),
+      ),
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openFullArticle(article.url),
+        onLongPress: () => _copyArticleLink(article),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasValidImage)
+              Stack(
                 children: [
                   CachedNetworkImage(
                     imageUrl: article.urlToImage,
-                    height: kIsWeb ? 300 : 200, // ← CHANGE THIS LINE
+                    height: imageHeight,
                     width: double.infinity,
                     fit: BoxFit.cover,
                     placeholder:
                         (context, url) => Container(
-                          height: kIsWeb ? 300 : 200, // ← CHANGE THIS LINE
-                          color: Colors.grey.shade800,
+                          height: imageHeight,
+                          color: Colors.grey.shade900,
                           child: const Center(
                             child: CircularProgressIndicator(
-                              color: Colors.blue,
+                              color: Colors.blueAccent,
+                              strokeWidth: 2,
                             ),
                           ),
                         ),
                     errorWidget:
                         (context, url, error) => Container(
-                          height: kIsWeb ? 300 : 200, // ← CHANGE THIS LINE
-                          color: Colors.grey.shade800,
+                          height: imageHeight,
+                          color: Colors.grey.shade900,
                           child: const Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.article, size: 48, color: Colors.grey),
-                              SizedBox(height: 8),
+                              Icon(Icons.article, size: 42, color: Colors.grey),
+                              SizedBox(height: 6),
                               Text(
-                                'Image not available',
-                                style: TextStyle(color: Colors.grey),
+                                'Image unavailable',
+                                style: TextStyle(
+                                  color: Colors.grey,
+                                  fontSize: 12,
+                                ),
                               ),
                             ],
                           ),
                         ),
                   ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Colors.black.withValues(alpha: 0.55),
+                          ],
+                          stops: const [0.55, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (isFeatured)
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.blueAccent,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Text(
+                          'TOP STORY',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                    ),
                   if (sourceHasLiveTV)
                     Positioned(
                       top: 10,
@@ -865,11 +1395,18 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
                           final liveUrl = _getLiveTVUrl(article.sourceName);
                           if (liveUrl.isNotEmpty) _openLiveTV(liveUrl);
                         },
-                        icon: const Icon(Icons.live_tv, size: 16),
-                        label: const Text('LIVE'),
+                        icon: const Icon(Icons.live_tv, size: 15),
+                        label: const Text(
+                          'LIVE',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.red,
+                          backgroundColor: Colors.redAccent,
                           foregroundColor: Colors.white,
+                          elevation: 0,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(20),
                           ),
@@ -877,158 +1414,180 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
                             horizontal: 12,
                             vertical: 6,
                           ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                       ),
                     ),
                 ],
               ),
-            ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _getSourceColor(article.sourceName),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      Text(
-                        _getSourceEmoji(article.sourceName),
-                        style: const TextStyle(fontSize: 14),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        article.sourceName.length > 20
-                            ? '${article.sourceName.substring(0, 20)}...'
-                            : article.sourceName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _getSourceColor(article.sourceName),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _getSourceEmoji(article.sourceName),
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  article.sourceName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      if (sourceHasLiveTV) ...[
-                        const SizedBox(width: 6),
-                        const Icon(Icons.live_tv, size: 12, color: Colors.red),
-                      ],
+                      const SizedBox(width: 10),
+                      Icon(
+                        Icons.schedule,
+                        size: 13,
+                        color: Colors.grey.shade400,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _formatRelativeTime(article.publishedAt),
+                        style: TextStyle(
+                          color: Colors.grey.shade400,
+                          fontSize: 12,
+                        ),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  article.title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    height: 1.4,
-                  ),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 12),
-                if (article.description.isNotEmpty)
+                  const SizedBox(height: 12),
                   Text(
-                    article.description,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 14,
-                      height: 1.5,
+                    article.title,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: isFeatured ? 18 : 16,
+                      fontWeight: FontWeight.w700,
+                      height: 1.35,
                     ),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.access_time,
-                          size: 14,
-                          color: Colors.grey,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          DateFormat(
-                            'MMM dd, HH:mm',
-                          ).format(article.publishedAt),
-                          style: const TextStyle(
-                            color: Colors.grey,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
+                  if (article.description.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      article.description,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13.5,
+                        height: 1.5,
+                      ),
+                      maxLines: isFeatured ? 4 : 3,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const Spacer(),
-                    Row(
-                      children: [
-                        IconButton(
-                          onPressed: () => _shareArticle(article),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      if (sourceHasLiveTV)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            final liveUrl = _getLiveTVUrl(article.sourceName);
+                            if (liveUrl.isNotEmpty) _openLiveTV(liveUrl);
+                          },
                           icon: const Icon(
-                            Icons.share,
-                            color: Colors.blue,
-                            size: 20,
+                            Icons.live_tv,
+                            size: 15,
+                            color: Colors.redAccent,
                           ),
-                          tooltip: 'Share',
-                        ),
-                        ElevatedButton(
-                          onPressed: () => _openFullArticle(article.url),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.blue,
+                          label: const Text(
+                            'Watch Live',
+                            style: TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(
+                              color: Colors.redAccent.withValues(alpha: 0.45),
+                            ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(20),
                             ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
+                              horizontal: 12,
                               vertical: 6,
                             ),
                           ),
-                          child: const Text(
-                            'Read',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
+                        ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => _toggleBookmark(article),
+                        icon: Icon(
+                          bookmarked ? Icons.bookmark : Icons.bookmark_border,
+                          color: bookmarked ? Colors.amber : Colors.white70,
+                          size: 20,
+                        ),
+                        tooltip: bookmarked ? 'Remove bookmark' : 'Save',
+                      ),
+                      IconButton(
+                        onPressed: () => _shareArticle(article),
+                        icon: const Icon(
+                          Icons.share_outlined,
+                          color: Colors.lightBlueAccent,
+                          size: 20,
+                        ),
+                        tooltip: 'Share',
+                      ),
+                      const SizedBox(width: 4),
+                      ElevatedButton.icon(
+                        onPressed: () => _openFullArticle(article.url),
+                        icon: const Icon(Icons.menu_book_rounded, size: 15),
+                        label: const Text(
+                          'Read',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
-                if (sourceHasLiveTV)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        final liveUrl = _getLiveTVUrl(article.sourceName);
-                        if (liveUrl.isNotEmpty) _openLiveTV(liveUrl);
-                      },
-                      icon: const Icon(Icons.live_tv, size: 16),
-                      label: const Text('Watch Live TV'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.red,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.blueAccent,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
                         ),
-                        minimumSize: const Size(double.infinity, 40),
                       ),
-                    ),
+                    ],
                   ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1036,23 +1595,33 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
   bool _checkIfSourceHasLiveTV(String sourceName) {
     final lowerName = sourceName.toLowerCase();
     for (var source in _sources) {
-      if (source['name']?.toString().toLowerCase().contains(lowerName) ==
-          true) {
+      final candidate = source['name']?.toString().toLowerCase() ?? '';
+      if (candidate.isNotEmpty &&
+          (candidate.contains(lowerName) || lowerName.contains(candidate))) {
         return source['hasLiveTV'] == true;
       }
     }
-    return false;
+    final selected = _sources.firstWhere(
+      (s) => s['id'] == _selectedSource,
+      orElse: () => const {},
+    );
+    return selected['hasLiveTV'] == true;
   }
 
   String _getLiveTVUrl(String sourceName) {
     final lowerName = sourceName.toLowerCase();
     for (var source in _sources) {
-      if (source['name']?.toString().toLowerCase().contains(lowerName) ==
-          true) {
+      final candidate = source['name']?.toString().toLowerCase() ?? '';
+      if (candidate.isNotEmpty &&
+          (candidate.contains(lowerName) || lowerName.contains(candidate))) {
         return source['liveUrl']?.toString() ?? '';
       }
     }
-    return '';
+    final selected = _sources.firstWhere(
+      (s) => s['id'] == _selectedSource,
+      orElse: () => const {},
+    );
+    return selected['liveUrl']?.toString() ?? '';
   }
 
   Color _getSourceColor(String sourceName) {
@@ -1075,7 +1644,7 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     if (lowerName.contains('nation')) return Colors.green.shade800;
     if (lowerName.contains('standard')) return Colors.blue;
     if (lowerName.contains('business daily')) return Colors.amber.shade800;
-    if (lowerName.contains('star')) return Colors.yellow.shade700;
+    if (lowerName.contains('star')) return Colors.yellow.shade800;
     if (lowerName.contains('citizen')) return Colors.orange.shade800;
     if (lowerName.contains('k24')) return Colors.purple;
     return Colors.grey.shade700;
@@ -1176,13 +1745,19 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
 
   Widget _buildDrawer() {
     return Drawer(
-      backgroundColor: Colors.grey.shade900,
+      backgroundColor: const Color(0xFF14161B),
       child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 16),
+            padding: const EdgeInsets.fromLTRB(20, 48, 20, 20),
             width: double.infinity,
-            color: Colors.black,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Color(0xFF0D1B2A), Colors.black],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1194,10 +1769,10 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
-                  'Select a source to read news',
-                  style: TextStyle(color: Colors.grey.shade400, fontSize: 14),
+                  'Global & Kenyan news channels',
+                  style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
                 ),
               ],
             ),
@@ -1208,33 +1783,37 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
               itemCount: _sources.length,
               itemBuilder: (context, index) {
                 final source = _sources[index];
-                final isSelected = _selectedSource == source['id'];
+                final isSelected =
+                    !_showBookmarksOnly && _selectedSource == source['id'];
                 final hasLiveTV = source['hasLiveTV'] == true;
 
                 return ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   leading: Text(
                     source['logo']?.toString() ?? '📰',
-                    style: const TextStyle(fontSize: 24),
+                    style: const TextStyle(fontSize: 22),
                   ),
                   title: Text(
                     source['name']?.toString() ?? '',
                     style: TextStyle(
-                      color: isSelected ? Colors.blue : Colors.white,
+                      color: isSelected ? Colors.lightBlueAccent : Colors.white,
                       fontWeight:
-                          isSelected ? FontWeight.bold : FontWeight.normal,
+                          isSelected ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                   trailing:
                       hasLiveTV
                           ? const Icon(
                             Icons.live_tv,
-                            color: Colors.red,
-                            size: 20,
+                            color: Colors.redAccent,
+                            size: 18,
                           )
                           : null,
                   selected: isSelected,
-                  selectedTileColor: Colors.blue..withValues(alpha: 30),
-                  onTap: () => _changeSource(source['id']!),
+                  selectedTileColor: Colors.blueAccent.withValues(alpha: 0.18),
+                  onTap: () => _changeSource(source['id']!, closeDrawer: true),
                 );
               },
             ),
@@ -1263,8 +1842,9 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
 
   Widget _buildLiveTVPopup() {
     return PopupMenuButton<String>(
-      icon: const Icon(Icons.live_tv, color: Colors.red, size: 28),
+      icon: const Icon(Icons.live_tv, color: Colors.redAccent, size: 26),
       tooltip: 'Watch Live TV',
+      color: const Color(0xFF1B1E26),
       offset: const Offset(0, 50),
       itemBuilder: (context) {
         return _liveTVSources.map((source) {
@@ -1281,12 +1861,13 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
                   child: Text(
                     source['name']?.toString() ?? '',
                     style: const TextStyle(
+                      color: Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
-                const Icon(Icons.live_tv, color: Colors.red, size: 16),
+                const Icon(Icons.live_tv, color: Colors.redAccent, size: 16),
               ],
             ),
           );
@@ -1298,13 +1879,100 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     );
   }
 
+  Widget _buildNewsBody() {
+    final visibleArticles = _filteredArticles;
+
+    return Column(
+      children: [
+        _buildSourceQuickStrip(),
+        Expanded(
+          child: SmartRefresher(
+            controller: _refreshController,
+            onRefresh: _onRefresh,
+            enablePullDown: !_showBookmarksOnly,
+            enablePullUp: false,
+            header: const ClassicHeader(
+              completeText: 'Refresh complete',
+              refreshingText: 'Loading latest news...',
+              releaseText: 'Release to refresh',
+              idleText: 'Pull down to refresh',
+              textStyle: TextStyle(color: Colors.white),
+            ),
+            child:
+                !_showBookmarksOnly && _isLoading
+                    ? _buildLoadingWidget()
+                    : !_showBookmarksOnly && _hasError
+                    ? _buildErrorWidget()
+                    : visibleArticles.isEmpty
+                    ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            _showBookmarksOnly
+                                ? Icons.bookmark_border
+                                : Icons.article_outlined,
+                            size: 64,
+                            color: Colors.grey,
+                          ),
+                          const SizedBox(height: 16),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 32),
+                            child: Text(
+                              _searchQuery.isNotEmpty
+                                  ? 'No matching headlines for "$_searchQuery"'
+                                  : (_showBookmarksOnly
+                                      ? 'No saved articles yet. Tap the bookmark icon on any story.'
+                                      : 'No articles found'),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          if (_searchQuery.isNotEmpty || !_showBookmarksOnly)
+                            ElevatedButton(
+                              onPressed:
+                                  _searchQuery.isNotEmpty
+                                      ? () {
+                                        _searchController.clear();
+                                      }
+                                      : () => _loadNews(isRefresh: true),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.blueAccent,
+                                foregroundColor: Colors.white,
+                              ),
+                              child: Text(
+                                _searchQuery.isNotEmpty
+                                    ? 'Clear Search'
+                                    : 'Retry',
+                              ),
+                            ),
+                        ],
+                      ),
+                    )
+                    : ListView.builder(
+                      padding: const EdgeInsets.only(top: 6, bottom: 72),
+                      itemCount: visibleArticles.length,
+                      itemBuilder:
+                          (context, index) => _buildArticleItem(
+                            visibleArticles[index],
+                            isFeatured:
+                                index == 0 &&
+                                _searchQuery.isEmpty &&
+                                !_showBookmarksOnly,
+                          ),
+                    ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_showWebView) {
-      return _buildWebView();
-    }
-
-    // Get current source name for title
     final currentSource = _sources.firstWhere(
       (s) => s['id'] == _selectedSource,
       orElse: () => _sources.first,
@@ -1312,228 +1980,122 @@ class _NewsApiScreenState extends State<NewsApiScreen> {
     final sourceName = currentSource['name'] ?? 'News';
     final sourceLogo = currentSource['logo'] ?? '📰';
 
-    // Web layout
-    if (kIsWeb) {
-      return Scaffold(
-        key: _scaffoldKey,
-        backgroundColor: Colors.black,
-        drawer: _buildDrawer(),
-        appBar: AppBar(
-          title: Row(
-            children: [
-              Text('$sourceLogo ', style: const TextStyle(fontSize: 20)),
-              Text(
-                '$sourceName News',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: Colors.black,
-          elevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.menu, color: Colors.white),
-            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-          ),
-          actions: [_buildLiveTVPopup(), const SizedBox(width: 8)],
-        ),
-        body: SafeArea(
-          child: ResponsiveWrapper(
-            maxWidth: 900,
-            child: Column(
-              children: [
-                Expanded(
-                  child: SmartRefresher(
-                    controller: _refreshController,
-                    onRefresh: _onRefresh,
-                    enablePullDown: true,
-                    enablePullUp: false,
-                    header: const ClassicHeader(
-                      completeText: 'Refresh complete',
-                      refreshingText: 'Loading latest news...',
-                      releaseText: 'Release to refresh',
-                      idleText: 'Pull down to refresh',
-                      textStyle: TextStyle(color: Colors.white),
-                    ),
-                    child:
-                        _isLoading
-                            ? _buildLoadingWidget()
-                            : _hasError
-                            ? _buildErrorWidget()
-                            : _articles.isEmpty
-                            ? Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(
-                                    Icons.article_outlined,
-                                    size: 64,
-                                    color: Colors.grey,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  const Text(
-                                    'No articles found',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 18,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  ElevatedButton(
-                                    onPressed: _loadNews,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.blue,
-                                    ),
-                                    child: const Text(
-                                      'Retry',
-                                      style: TextStyle(color: Colors.white),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                            : ListView.builder(
-                              padding: const EdgeInsets.only(bottom: 60),
-                              itemCount: _articles.length,
-                              itemBuilder:
-                                  (context, index) =>
-                                      _buildArticleItem(_articles[index]),
-                            ),
+    return PopScope(
+      canPop: !_showWebView,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _showWebView) {
+          _closeWebView();
+        }
+      },
+      child:
+          _showWebView
+              ? _buildWebView()
+              : Scaffold(
+                key: _scaffoldKey,
+                backgroundColor: Colors.black,
+                drawer: _buildDrawer(),
+                appBar: AppBar(
+                  backgroundColor: Colors.black,
+                  elevation: 0,
+                  leading: IconButton(
+                    icon: const Icon(Icons.menu, color: Colors.white),
+                    onPressed: () => _scaffoldKey.currentState?.openDrawer(),
                   ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        bottomNavigationBar:
-            _isBannerAdLoaded && _bannerAd != null
-                ? Container(
-                  height: _bannerAd!.size.height.toDouble(),
-                  color: Colors.black,
-                  child: AdWidget(ad: _bannerAd!),
-                )
-                : Container(
-                  height: 60,
-                  color: Colors.black,
-                  child: const Center(
-                    child: Text(
-                      '📰 Global News Hub',
-                      style: TextStyle(color: Colors.white54, fontSize: 14),
-                    ),
-                  ),
-                ),
-      );
-    }
-
-    // Mobile layout (original)
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: Colors.black,
-      drawer: _buildDrawer(),
-      appBar: AppBar(
-        title: Row(
-          children: [
-            Text('$sourceLogo ', style: const TextStyle(fontSize: 20)),
-            Text(
-              '$sourceName News',
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: Colors.black,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.menu, color: Colors.white),
-          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-        ),
-        actions: [_buildLiveTVPopup(), const SizedBox(width: 8)],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: SmartRefresher(
-              controller: _refreshController,
-              onRefresh: _onRefresh,
-              enablePullDown: true,
-              enablePullUp: false,
-              header: const ClassicHeader(
-                completeText: 'Refresh complete',
-                refreshingText: 'Loading latest news...',
-                releaseText: 'Release to refresh',
-                idleText: 'Pull down to refresh',
-                textStyle: TextStyle(color: Colors.white),
-              ),
-              child:
-                  _isLoading
-                      ? _buildLoadingWidget()
-                      : _hasError
-                      ? _buildErrorWidget()
-                      : _articles.isEmpty
-                      ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.article_outlined,
-                              size: 64,
-                              color: Colors.grey,
+                  title:
+                      _isSearching
+                          ? TextField(
+                            controller: _searchController,
+                            autofocus: true,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
                             ),
-                            const SizedBox(height: 16),
-                            const Text(
-                              'No articles found',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                              ),
+                            decoration: const InputDecoration(
+                              hintText: 'Filter headlines...',
+                              hintStyle: TextStyle(color: Colors.white54),
+                              border: InputBorder.none,
                             ),
-                            const SizedBox(height: 8),
-                            ElevatedButton(
-                              onPressed: _loadNews,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.blue,
+                          )
+                          : Row(
+                            children: [
+                              Text(
+                                _showBookmarksOnly ? '🔖 ' : '$sourceLogo ',
+                                style: const TextStyle(fontSize: 20),
                               ),
-                              child: const Text(
-                                'Retry',
-                                style: TextStyle(color: Colors.white),
+                              Flexible(
+                                child: Text(
+                                  _showBookmarksOnly
+                                      ? 'Saved Articles'
+                                      : '$sourceName News',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 18,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      )
-                      : ListView.builder(
-                        padding: const EdgeInsets.only(bottom: 60),
-                        itemCount: _articles.length,
-                        itemBuilder:
-                            (context, index) =>
-                                _buildArticleItem(_articles[index]),
+                            ],
+                          ),
+                  actions: [
+                    IconButton(
+                      icon: Icon(
+                        _isSearching ? Icons.close : Icons.search,
+                        color: Colors.white,
                       ),
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar:
-          _isBannerAdLoaded && _bannerAd != null
-              ? Container(
-                height: _bannerAd!.size.height.toDouble(),
-                color: Colors.black,
-                child: AdWidget(ad: _bannerAd!),
-              )
-              : Container(
-                height: 60,
-                color: Colors.black,
-                child: const Center(
-                  child: Text(
-                    '📰 Global News Hub',
-                    style: TextStyle(color: Colors.white54, fontSize: 14),
+                      tooltip:
+                          _isSearching ? 'Close search' : 'Filter headlines',
+                      onPressed: () {
+                        setState(() {
+                          if (_isSearching) {
+                            _searchController.clear();
+                          }
+                          _isSearching = !_isSearching;
+                        });
+                      },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, color: Colors.white),
+                      tooltip: 'Refresh news',
+                      onPressed: () => _loadNews(isRefresh: true),
+                    ),
+                    _buildLiveTVPopup(),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+                body: SafeArea(
+                  child: ResponsiveWrapper(
+                    maxWidth: 960,
+                    child: _buildNewsBody(),
                   ),
                 ),
+                bottomNavigationBar:
+                    _supportsMobileAds && _isBannerAdLoaded && _bannerAd != null
+                        ? Container(
+                          height: _bannerAd!.size.height.toDouble(),
+                          color: Colors.black,
+                          child: AdWidget(ad: _bannerAd!),
+                        )
+                        : Container(
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: Colors.black,
+                            border: Border(
+                              top: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+                            ),
+                          ),
+                          child: const Center(
+                            child: Text(
+                              '📰 Global News Hub',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
               ),
     );
   }
