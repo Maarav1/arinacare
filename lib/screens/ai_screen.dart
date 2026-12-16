@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -89,49 +88,100 @@ class _AIScreenState extends State<AIScreen>
   bool _hasPartialResponse = false;
   String _partialResponseOnError = '';
 
-  String _selectedModel = 'gemini-3.5-flash-lite';
+  String _selectedModel = 'gemini-2.5-flash-lite';
   final List<GeminiModel> _availableModels = [
-    // ── Gemini ─────────────────────────────────────────────
+    // ── Search-Enabled Free Tier Models ────────────────────
     GeminiModel(
-      id: 'gemini-3.5-flash-lite',
-      name: 'Gemini 3.5 Flash-Lite',
-      description: 'Fast & smart (Search grounding requires Paid Tier)',
+      id: 'gemini-2.5-flash-lite',
+      name: 'Gemini 2.5 Flash-Lite',
+      description: 'Fast & cheap with Free Tier Google Search',
       priority: 'Recommended',
-      bestFor: 'Most applications',
+      bestFor: 'Real-time news & daily chat',
       isRecommended: true,
       provider: 'gemini',
     ),
     GeminiModel(
-      id: 'gemini-2.5-flash-lite',
-      name: 'Gemini 2.5 Flash-Lite',
-      description: 'Fastest & cheapest',
+      id: 'gemini-robotics-er-2-preview',
+      name: 'Gemini Robotics ER 2',
+      description: 'Vision & robotics preview with Google Search',
+      priority: 'Search+VLM',
+      bestFor: 'Spatial reasoning & live search',
+      isRecommended: false,
+      provider: 'gemini',
+    ),
+
+    // ── Groq (Search via browser_search in proxy) ──────────
+    GeminiModel(
+      id: 'openai/gpt-oss-120b',
+      name: 'GPT OSS 120B (Groq)',
+      description: 'OpenAI open-weight flagship + Web Search',
+      priority: 'Fast+Search',
+      bestFor: 'Reasoning, coding & live search',
+      isRecommended: false,
+      provider: 'groq',
+    ),
+    GeminiModel(
+      id: 'openai/gpt-oss-20b',
+      name: 'GPT OSS 20B (Groq)',
+      description: 'Compact open-weight + Web Search, ultra-low cost',
       priority: 'Budget',
-      bestFor: 'Simple tasks',
+      bestFor: 'Fast search & simple tasks',
+      isRecommended: false,
+      provider: 'groq',
+    ),
+
+    // ── Newer Gemini Free Tier (Search stripped on Free Tier)
+    GeminiModel(
+      id: 'gemini-3.5-flash-lite',
+      name: 'Gemini 3.5 Flash-Lite',
+      description: 'High-RPM (~15 RPM) 2.5 successor (No free Search)',
+      priority: 'High-RPM',
+      bestFor: 'Fast non-search chatting',
+      isRecommended: false,
+      provider: 'gemini',
+    ),
+    GeminiModel(
+      id: 'gemini-3.1-flash-lite',
+      name: 'Gemini 3.1 Flash-Lite',
+      description: 'Lightweight high-RPM backup (No free Search)',
+      priority: 'Backup',
+      bestFor: 'Backup fast chatting',
+      isRecommended: false,
+      provider: 'gemini',
+    ),
+    GeminiModel(
+      id: 'gemini-3.6-flash',
+      name: 'Gemini 3.6 Flash',
+      description: 'Balanced 3.x Flash for daily chat (No free Search)',
+      priority: 'Balanced',
+      bestFor: 'General multimodal chat',
+      isRecommended: false,
+      provider: 'gemini',
+    ),
+    GeminiModel(
+      id: 'gemini-3.8-flash',
+      name: 'Gemini 3.8 Flash',
+      description: 'Strongest 3.x Flash (~5 RPM, no free Search)',
+      priority: 'Coding',
+      bestFor: 'Complex coding & tasks',
       isRecommended: false,
       provider: 'gemini',
     ),
     GeminiModel(
       id: 'gemini-4-hydrogen',
       name: 'Gemini 4 Hydrogen',
-      description: 'Fast frontier model (Free & Paid Tier)',
+      description: 'Smartest Free Tier Gemini 4 (Tight limits, no free Search)',
       priority: 'Frontier',
-      bestFor: 'Complex coding & science',
+      bestFor: 'Hard reasoning & coding',
       isRecommended: false,
       provider: 'gemini',
     ),
-    GeminiModel(
-      id: 'gemini-robotics-er-2-preview',
-      name: 'Gemini Robotics ER 2',
-      description: 'Robotics preview, experimental',
-      priority: 'Preview',
-      bestFor: 'Experimental robotics',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
+
+    // ── Gemma Open Models (No Search Tool Support) ─────────
     GeminiModel(
       id: 'gemma-4-31b-it',
       name: 'Gemma 4 31B',
-      description: 'Open multimodal reasoning (Free Tier)',
+      description: 'Open multimodal reasoning (Zero-cost fallback)',
       priority: 'Open',
       bestFor: 'General reasoning & coding',
       isRecommended: false,
@@ -140,31 +190,11 @@ class _AIScreenState extends State<AIScreen>
     GeminiModel(
       id: 'gemma-4-26b-a4b-it',
       name: 'Gemma 4 26B A4B',
-      description: 'Fast open MoE model (Free Tier)',
+      description: 'Fast open MoE model (Zero-cost fallback)',
       priority: 'Open',
       bestFor: 'Low-latency reasoning',
       isRecommended: false,
       provider: 'gemini',
-    ),
-
-    // ── Groq ───────────────────────────────────────────────
-    GeminiModel(
-      id: 'openai/gpt-oss-120b',
-      name: 'GPT OSS 120B (Groq)',
-      description: 'OpenAI open-weight flagship, fast via Groq',
-      priority: 'Fast',
-      bestFor: 'Reasoning, coding, complex tasks',
-      isRecommended: false,
-      provider: 'groq',
-    ),
-    GeminiModel(
-      id: 'openai/gpt-oss-20b',
-      name: 'GPT OSS 20B (Groq)',
-      description: 'Compact open-weight, ultra-low cost',
-      priority: 'Budget',
-      bestFor: 'Simple tasks, high volume',
-      isRecommended: false,
-      provider: 'groq',
     ),
   ];
 
@@ -224,11 +254,15 @@ class _AIScreenState extends State<AIScreen>
   final bool _enableHistory = true;
   double _temperature = 0.2;
 
-  int _maxContextMessages = 100;
-  // Smart Context is always O
+  int _maxContextMessages = 30;
   final bool _enableSmartContext = true;
 
+  // Restored ON by default for 2.5 Flash-Lite, Robotics ER 2, and Groq.
   bool _alwaysSearchForAccuracy = true;
+
+  // Kept OFF by default on Free Tier so 3.x & 4.x models don't hit 429
+  // grounding blocks while 2.5, Robotics, and Groq keep full live search.
+  bool _paidTierSearchForNewModels = false;
 
   final Stopwatch _thinkingStopwatch = Stopwatch();
   String _currentThinkingProcess = '';
@@ -247,18 +281,34 @@ class _AIScreenState extends State<AIScreen>
   bool _userScrolledUp = false;
   bool _isRetryCancelled = false;
 
-  // The index of the currently shown "active turn" for the header chip.
-  // Updated as the user scrolls or when a new turn is added.
   int _currentVisibleTurn = 1;
-
-  // Tracks the index of the current error bubble so retries replace it
-  // in place instead of appending a new one.
   int? _activeErrorIndex;
 
   bool get _isMobile => !kIsWeb;
 
   @override
   bool get wantKeepAlive => true;
+
+  bool _modelSupportsSearchOnCurrentTier(String modelId, String provider) {
+    if (provider == 'groq') {
+      // aiProxy maps google_search -> browser_search for Groq models.
+      return true;
+    }
+    if (modelId.startsWith('gemma-')) {
+      return false;
+    }
+    if (modelId == 'gemini-2.5-flash-lite' ||
+        modelId == 'gemini-robotics-er-2-preview') {
+      return true;
+    }
+    // Gemini 3.x and Gemini 4.x require Paid Tier for Google Search grounding.
+    return _paidTierSearchForNewModels;
+  }
+
+  bool _willUseSearchForModel(String modelId, String provider) {
+    return (_alwaysSearchForAccuracy || _enableWebSearch) &&
+        _modelSupportsSearchOnCurrentTier(modelId, provider);
+  }
 
   @override
   void initState() {
@@ -280,7 +330,6 @@ class _AIScreenState extends State<AIScreen>
     _scrollController.addListener(_onScroll);
     _messageController.addListener(_updateSendButtonState);
 
-    // Rotate header chips INSTANTLY every 5 minutes (no animation).
     _headerRotateTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       if (!mounted) return;
       setState(() {
@@ -298,9 +347,6 @@ class _AIScreenState extends State<AIScreen>
   void _onScroll() {
     if (!_scrollController.hasClients) return;
 
-    // Crucial for DeepSeek-style scroll lock.
-    // If the user swipes up while streaming, we MUST detect it immediately
-    // so the auto-scroll timer doesn't fight them.
     final isNearBottom =
         _scrollController.offset >=
         _scrollController.position.maxScrollExtent - 150;
@@ -322,13 +368,9 @@ class _AIScreenState extends State<AIScreen>
       }
     }
 
-    // Update the header topic based on which turn is currently visible
     _recalculateVisibleTurn();
   }
 
-  /// Looks at the current scroll offset and figures out which user
-  /// message (turn) is closest to the top. Updates _currentVisibleTurn
-  /// so the header can show that turn's topic.
   void _recalculateVisibleTurn() {
     if (!_scrollController.hasClients) return;
     if (_messages.isEmpty) {
@@ -362,9 +404,6 @@ class _AIScreenState extends State<AIScreen>
     }
   }
 
-  /// Returns the topic for the Nth user turn, derived from the first 3
-  /// words of that user's message, or falls back to _currentTopic for
-  /// turn 1 if no message exists yet.
   String _topicForTurn(int turn) {
     if (turn < 1) turn = 1;
     int userCount = 0;
@@ -449,8 +488,6 @@ class _AIScreenState extends State<AIScreen>
 
       await _loadUserProfile();
 
-      // Mark Hive as ready before loading history. The history loader checks
-      // _isHiveLoading and must not be blocked during initial startup.
       if (mounted) {
         setState(() {
           _isHiveLoading = false;
@@ -649,16 +686,16 @@ class _AIScreenState extends State<AIScreen>
     await _loadChatHistoryForModel(newModel);
 
     if (!mounted) return;
-    final modelName =
-        _availableModels
-            .firstWhere(
-              (m) => m.id == newModel,
-              orElse: () => _availableModels.first,
-            )
-            .name;
+    final modelObj = _availableModels.firstWhere(
+      (m) => m.id == newModel,
+      orElse: () => _availableModels.first,
+    );
+    final searchActive = _willUseSearchForModel(modelObj.id, modelObj.provider);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Switched to: $modelName'),
+        content: Text(
+          'Switched to: ${modelObj.name} (${searchActive ? "Search ON" : "No Free Search"})',
+        ),
         backgroundColor: Colors.orange,
         duration: const Duration(seconds: 2),
       ),
@@ -771,7 +808,7 @@ class _AIScreenState extends State<AIScreen>
     }
 
     try {
-      final allConversations =
+      final conversations =
           _conversationBox.values
               .where((conv) => conv.modelUsed == modelId)
               .toList()
@@ -779,11 +816,6 @@ class _AIScreenState extends State<AIScreen>
               (a, b) =>
                   b.lastMessageTimestamp.compareTo(a.lastMessageTimestamp),
             );
-
-      // A preview is not a unique identifier. Separate conversations can
-      // legitimately begin with the same prompt, so never delete history
-      // based on matching preview text.
-      final conversations = allConversations;
 
       if (conversations.isNotEmpty) {
         final latestConversation = conversations.first;
@@ -925,11 +957,10 @@ class _AIScreenState extends State<AIScreen>
     return false;
   }
 
-  _SmartContextPayload _buildSmartContext(
+  List<Map<String, dynamic>> _buildSmartContext(
     String currentPrompt,
     List<Uint8List>? currentImages, {
     bool useSearchGrounding = true,
-    bool useNativeSystemInstruction = true,
   }) {
     final List<Map<String, dynamic>> contents = [];
     final bool hasProfileBox = Hive.isBoxOpen('user_profile');
@@ -991,7 +1022,7 @@ MATH FORMATTING:
       systemPrompt += '''
 
 GROUNDING & ACCURACY (MANDATORY):
-- You have Google Search grounding enabled. ALWAYS use it to verify any fact that could have changed over time.
+- You have live Web/Google Search grounding enabled. ALWAYS use it to verify any fact that could have changed over time or involves recent news.
 - NEVER say "as of my knowledge cutoff", "I don't have information about X", "X does not exist", or "the latest is Y" without checking search results first.
 - If the user names something you don't recognise, DO NOT claim it doesn't exist. Search first.
 - If search and memory disagree, trust search.''';
@@ -1004,7 +1035,7 @@ GROUNDING & ACCURACY (MANDATORY):
       final isTimeSensitive = _isTimeSensitiveQuery(currentPrompt);
       if (isTimeSensitive && !_enableWebSearch) {
         systemPrompt +=
-            '\n\nNote: For time-sensitive info, acknowledge your knowledge cutoff.';
+            '\n\nNote: Live web search is disabled on this Free Tier model (switch to Gemini 2.5 Flash-Lite, Robotics ER 2, or Groq for live Google/Web search). Acknowledge your knowledge cutoff for current events.';
       }
     }
 
@@ -1021,40 +1052,33 @@ At the very start of your reply, output a topic tag on its own line in this exac
           '\n\nOUTPUT FORMAT (STRICT): Begin your reply with the literal token THINKING_START. Then write a DETAILED user-facing explanation of your approach: how you understand the request, your plan, the steps you will take, and the checks you will run. This may be several paragraphs and should be as long as the task needs. Then write the literal token THINKING_END. Immediately after THINKING_END, write the COMPLETE final answer (explanations, calculations, equations, examples, tables, conclusions). Never put the final answer inside the thinking block. The thinking block is a user-facing approach summary, not private chain-of-thought — do not include raw internal deliberation, only a clear explanation of what you are doing and why.';
     }
 
-    if (!useNativeSystemInstruction) {
-      // Groq proxy reads `contents`, so preserve the system turn there.
-      contents.add({
-        'role': 'user',
-        'parts': [
-          {'text': systemPrompt},
-        ],
-      });
+    contents.add({
+      'role': 'user',
+      'parts': [
+        {'text': systemPrompt},
+      ],
+    });
 
-      contents.add({
-        'role': 'model',
-        'parts': [
-          {
-            'text':
-                'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${useSearchGrounding ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
-          },
-        ],
-      });
-    }
+    contents.add({
+      'role': 'model',
+      'parts': [
+        {
+          'text':
+              'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${useSearchGrounding ? ' I will verify with live Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
+        },
+      ],
+    });
 
     if (_messages.isNotEmpty) {
       final chatMessages =
           _messages
               .where(
                 (msg) =>
-                    !msg.isError &&
-                    msg.text.trim().isNotEmpty &&
                     !msg.text.contains('I understand') &&
                     !msg.text.contains('Understood'),
               )
               .toList();
 
-      // Remove the latest matching user message from history.
-      // It will be added separately as the current prompt below.
       for (int i = chatMessages.length - 1; i >= 0; i--) {
         if (chatMessages[i].isUser &&
             chatMessages[i].text.trim() == currentPrompt.trim()) {
@@ -1073,24 +1097,19 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ...chatMessages.skip(chatMessages.length - (_maxContextMessages - 2)),
         ];
 
-        if (useNativeSystemInstruction) {
-          systemPrompt +=
-              '\n\n[Note: Earlier conversation history was omitted for brevity.]';
-        } else {
-          contents.add({
-            'role': 'user',
-            'parts': [
-              {'text': '[Earlier conversation history omitted for brevity]'},
-            ],
-          });
+        contents.add({
+          'role': 'user',
+          'parts': [
+            {'text': '[Earlier conversation history omitted for brevity]'},
+          ],
+        });
 
-          contents.add({
-            'role': 'model',
-            'parts': [
-              {'text': 'Noted. I\'ll keep that context in mind.'},
-            ],
-          });
-        }
+        contents.add({
+          'role': 'model',
+          'parts': [
+            {'text': 'Noted. I\'ll keep that context in mind.'},
+          ],
+        });
       }
 
       for (final msg in contextMessages) {
@@ -1101,10 +1120,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ],
         });
       }
-
-      // Gemini 3.5+ and Gemini 4 reject requests ending with a prefilled model
-      // turn before the current user turn if consecutive model turns occurred.
-      // Ensure we never end history on an empty/dangling state.
     }
 
     final List<Map<String, dynamic>> currentParts = [
@@ -1144,35 +1159,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     contents.add({'role': 'user', 'parts': currentParts});
-    return _SmartContextPayload(
-      systemInstruction: useNativeSystemInstruction ? systemPrompt : null,
-      contents: contents,
-    );
+    return contents;
   }
 
   String _stripTopicTag(String text) {
     return text.replaceFirst(RegExp(r'^\s*\[TOPIC:[^\]]*\]\s*\n?'), '');
-  }
-
-  bool _isGroundingUnsupportedError(int statusCode, String body) {
-    if (statusCode != 400 && statusCode != 403 && statusCode != 429) {
-      return false;
-    }
-    final lower = body.toLowerCase();
-    return lower.contains('google_search') ||
-        lower.contains('grounding') ||
-        lower.contains('search tool') ||
-        (lower.contains('tool') && lower.contains('not supported')) ||
-        (lower.contains('tool') && lower.contains('free tier'));
-  }
-
-  bool _shouldOmitSamplingParams(String modelId, String provider) {
-    if (provider != 'gemini') return false;
-    return modelId.startsWith('gemini-3.5') ||
-        modelId.startsWith('gemini-3.6') ||
-        modelId.startsWith('gemini-3.7') ||
-        modelId.startsWith('gemini-3.8') ||
-        modelId.startsWith('gemini-4');
   }
 
   String _extractUpstreamMessage(String raw) {
@@ -1212,7 +1203,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           lower.contains('resource_exhausted') ||
           lower.contains('quota') ||
           lower.contains('rate limit')) {
-        return '⚠️ Usage Limit / Quota Exceeded (HTTP $code)\n\n'
+        return '⚠️ Quota or Rate Limit Exceeded (HTTP $code)\n\n'
             'You hit the free-tier request or token limit for $_selectedModel.\n\n'
             'Details: $detail';
       }
@@ -1242,9 +1233,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
           code == 502 ||
           code == 504 ||
           lower.contains('unavailable') ||
-          lower.contains('overloaded')) {
+          lower.contains('overloaded') ||
+          lower.contains('demand')) {
         return '🔥 Server Temporarily Overloaded (HTTP $code)\n\n'
-            'The provider is experiencing high demand. Please try again in a moment.\n\n'
+            'The provider is experiencing high demand for $_selectedModel. Switch to Gemini 2.5 Flash-Lite, 3.5 Flash-Lite, or Groq, or try again.\n\n'
             'Details: $detail';
       }
       return '❌ API Error (HTTP ${code ?? "unknown"})\n\n$detail';
@@ -1255,7 +1247,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
     if (error is TimeoutException || lower.contains('timed out')) {
       return '⏱️ Request Timed Out\n\n'
-          'The server took too long to respond. Check your internet connection and try again.\n\n'
+          '$_selectedModel took too long to respond (overloaded or deep thinking). Try Gemini 2.5 Flash-Lite, 3.5 Flash-Lite, or Groq.\n\n'
           'Details: $raw';
     }
     if (lower.contains('socketexception') ||
@@ -1281,6 +1273,19 @@ At the very start of your reply, output a topic tag on its own line in this exac
     return '❌ Error\n\n$raw';
   }
 
+  String? _fastThinkingLevelForModel(String modelId) {
+    if (_enableThinking) return null;
+    if (modelId == 'gemini-3.5-flash-lite' ||
+        modelId == 'gemini-3.1-flash-lite' ||
+        modelId == 'gemini-3.6-flash') {
+      return 'minimal';
+    }
+    if (modelId == 'gemini-3.8-flash' || modelId == 'gemini-4-hydrogen') {
+      return 'low';
+    }
+    return null;
+  }
+
   Stream<String> _streamGeminiResponse(
     String prompt, {
     List<Uint8List>? images,
@@ -1297,41 +1302,33 @@ At the very start of your reply, output a topic tag on its own line in this exac
         '?model=$_selectedModel&streaming=true&provider=$provider';
     final headers = {'Content-Type': 'application/json'};
 
-    final bool wantSearchTool = _alwaysSearchForAccuracy || _enableWebSearch;
-    final bool omitSamplingParams = _shouldOmitSamplingParams(
-      _selectedModel,
-      provider,
-    );
+    final bool wantSearchTool = _willUseSearchForModel(_selectedModel, provider);
     final int maxOutTokens =
         _selectedModel.startsWith('gemma-') ? 32768 : 65536;
+    final String? fastThinkingLevel =
+        provider == 'gemini' ? _fastThinkingLevelForModel(_selectedModel) : null;
 
-    Future<http.StreamedResponse> sendWithGrounding(
-      http.Client client,
-      bool includeSearchTool,
-    ) async {
-      final contextPayload = _buildSmartContext(
+    final client = http.Client();
+
+    Stream<String> runAttempt(bool includeSearchTool) async* {
+      final requestStopwatch = Stopwatch()..start();
+      final contents = _buildSmartContext(
         prompt,
         images,
         useSearchGrounding: includeSearchTool,
-        useNativeSystemInstruction: provider == 'gemini',
       );
 
       final generationConfig = <String, dynamic>{
-        if (!omitSamplingParams) 'temperature': _temperature,
-        if (!omitSamplingParams) 'topK': 40,
-        if (!omitSamplingParams) 'topP': 0.95,
+        'temperature': _temperature,
+        'topK': 40,
+        'topP': 0.95,
         'maxOutputTokens': maxOutTokens,
+        if (fastThinkingLevel != null)
+          'thinkingConfig': {'thinkingLevel': fastThinkingLevel},
       };
 
       final requestBody = <String, dynamic>{
-        if (contextPayload.systemInstruction != null &&
-            contextPayload.systemInstruction!.isNotEmpty)
-          'systemInstruction': {
-            'parts': [
-              {'text': contextPayload.systemInstruction!},
-            ],
-          },
-        'contents': contextPayload.contents,
+        'contents': contents,
         'generationConfig': generationConfig,
         'safetySettings': [
           {
@@ -1361,48 +1358,14 @@ At the very start of your reply, output a topic tag on its own line in this exac
       request.headers.addAll(headers);
       request.body = jsonEncode(requestBody);
 
-      return client
+      final streamedResponse = await client
           .send(request)
           .timeout(
-            const Duration(seconds: 90),
+            const Duration(seconds: 180),
             onTimeout: () {
-              throw TimeoutException('Request timed out after 90 seconds');
+              throw TimeoutException('Request timed out after 180 seconds');
             },
           );
-    }
-
-    if (kDebugMode) {
-      print('🔗 Sending request, model=$_selectedModel, streamMode=$streamMode');
-      print('📝 Prompt: $prompt');
-    }
-
-    final client = http.Client();
-    try {
-      final requestStopwatch = Stopwatch()..start();
-
-      var streamedResponse = await sendWithGrounding(client, wantSearchTool);
-
-      // Free-tier keys may not permit google_search grounding on newer models
-      // like gemini-3.5-flash-lite and gemini-4-hydrogen. Retry once without
-      // the search tool if the API rejects grounding.
-      if (streamedResponse.statusCode != 200 &&
-          wantSearchTool &&
-          provider == 'gemini') {
-        final firstErrorBody = await streamedResponse.stream.bytesToString();
-        if (_isGroundingUnsupportedError(
-          streamedResponse.statusCode,
-          firstErrorBody,
-        )) {
-          onActivity?.call('⚡ Retrying without Search grounding (Free Tier)...');
-          streamedResponse = await sendWithGrounding(client, false);
-        } else {
-          throw _ApiException(
-            statusCode: streamedResponse.statusCode,
-            rawBody: firstErrorBody,
-            cleanMessage: _extractUpstreamMessage(firstErrorBody),
-          );
-        }
-      }
 
       if (streamedResponse.statusCode != 200) {
         final errorBody = await streamedResponse.stream.bytesToString();
@@ -1419,7 +1382,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       bool receivedAnyText = false;
 
       await for (final chunk in streamedResponse.stream
-          .timeout(const Duration(seconds: 90))
+          .timeout(const Duration(seconds: 180))
           .transform(utf8.decoder)
           .transform(const LineSplitter())) {
         if (requestStopwatch.elapsed > const Duration(minutes: 5)) {
@@ -1437,9 +1400,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
             final jsonData = jsonDecode(jsonString);
             if (jsonData['error'] != null) {
               throw _ApiException(
-                statusCode: jsonData['error']['code'] is int
-                    ? jsonData['error']['code'] as int
-                    : null,
+                statusCode:
+                    jsonData['error']['code'] is int
+                        ? jsonData['error']['code'] as int
+                        : null,
                 rawBody: jsonString,
                 cleanMessage: _extractUpstreamMessage(jsonString),
               );
@@ -1476,8 +1440,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                   buffer += text;
 
                   if (streamMode) {
-                    // Drip the buffer out in small chunks so the user
-                    // sees a "typing" effect rather than a pop.
                     final drip = buffer;
                     buffer = '';
                     const chunkSize = 56;
@@ -1505,21 +1467,53 @@ At the very start of your reply, output a topic tag on its own line in this exac
       }
 
       if (!streamMode) yield fullBufferedText;
+    }
+
+    if (kDebugMode) {
+      print(
+        '🔗 Sending request, model=$_selectedModel, provider=$provider, searchTool=$wantSearchTool',
+      );
+      print('📝 Prompt: $prompt');
+    }
+
+    bool yieldedAnyChunk = false;
+    try {
+      await for (final chunk in runAttempt(wantSearchTool)) {
+        yieldedAnyChunk = true;
+        yield chunk;
+      }
+    } on _ApiException catch (e) {
+      // Fallback without search tool ONLY for this request if search grounding
+      // was rejected (never disable _alwaysSearchForAccuracy globally).
+      final lower = '${e.cleanMessage} ${e.rawBody}'.toLowerCase();
+      final isSearchError =
+          e.statusCode == 400 ||
+          e.statusCode == 403 ||
+          (e.statusCode == 429 &&
+              (lower.contains('grounding') ||
+                  lower.contains('google_search') ||
+                  lower.contains('search') ||
+                  _paidTierSearchForNewModels));
+
+      if (!wantSearchTool || yieldedAnyChunk || !isSearchError) {
+        rethrow;
+      }
+
+      onActivity?.call('⚡ Retrying without Search grounding...');
+      await for (final chunk in runAttempt(false)) {
+        yield chunk;
+      }
     } finally {
       client.close();
     }
   }
 
-  /// SINGLE source of truth for showing an error.
-  /// If an error bubble already exists, UPDATE it in place.
-  /// Otherwise append ONE.
   void _showErrorBubble(String errorText, {bool canRetry = true}) {
     if (!mounted) return;
     setState(() {
       if (_activeErrorIndex != null &&
           _activeErrorIndex! < _messages.length &&
           _messages[_activeErrorIndex!].isError) {
-        // Update in place — no new bubble.
         _messages[_activeErrorIndex!] = ChatMessage(
           text: errorText,
           isUser: false,
@@ -1543,7 +1537,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     });
   }
 
-  /// Retry replaces the previous error bubble in place. No stacking.
   Future<void> _retryFailedRequest() async {
     if (_isSendingMessage) return;
     _isRetryCancelled = false;
@@ -1575,7 +1568,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
     _retryCount++;
 
-    // DON'T remove the error bubble. Let _showErrorBubble update it in place.
     await _sendGeminiMessageInternal(
       _lastFailedPrompt!,
       images: _lastFailedImages,
@@ -1710,8 +1702,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
               _messageKeys.add(GlobalKey());
             }
             _resetContinueState();
-            _lastIncompleteResponse =
-                stillIncomplete ? continuedResponse : '';
+            _lastIncompleteResponse = stillIncomplete ? continuedResponse : '';
           });
           await _saveConversation();
         },
@@ -1757,18 +1748,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
       return _ParsedResponse(thinkingProcess: '', finalResponse: fullResponse);
     }
 
-    // Preferred path: explicit markers. The thinking panel is allowed to be
-    // long here — there is no length cap. Only a missing THINKING_END at the
-    // very end is treated specially, because that genuinely means the model
-    // never closed the block.
     if (fullResponse.contains('THINKING_START')) {
       return _parseMarkedThinking(fullResponse, isFinal: isFinal);
     }
 
-    // Fallback: the model streamed reasoning without any markers. Detect the
-    // planning scaffolding and split it so the dropdown fills live and the
-    // answer bubble stays clean. During streaming we use a conservative
-    // boundary so we do not flicker; at the end we use the full heuristic.
     final unmarked = _splitUnmarkedReasoning(fullResponse, isFinal: isFinal);
     if (unmarked != null) return unmarked;
 
@@ -1793,16 +1776,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
         break;
       }
 
-      // Preserve text before the marker, such as the optional topic tag.
       visibleResponse.write(fullResponse.substring(cursor, start));
       final contentStart = start + thinkingStartMarker.length;
       final end = fullResponse.indexOf(thinkingEndMarker, contentStart);
 
       if (end == -1) {
-        // Unterminated block. At the end of the stream this means the model
-        // never emitted THINKING_END. Keep it in the thinking panel (it is
-        // real reasoning), and let the answer stay empty; onDone promotes the
-        // summary into the answer only if nothing else was produced.
         final unclosedContent = fullResponse.substring(contentStart).trim();
         if (unclosedContent.isNotEmpty) thinkingParts.add(unclosedContent);
         cursor = fullResponse.length;
@@ -1821,8 +1799,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             .replaceFirst(RegExp(r'^\s*\[TOPIC:[^\]]*\]\s*\n?'), '')
             .trim();
 
-    // If the model emitted a summary but no answer after THINKING_END,
-    // promote that content to the main bubble rather than saving an empty reply.
     if (isFinal && finalTextWithoutTopic.isEmpty && thinkingText.isNotEmpty) {
       finalText = [
         finalText,
@@ -1837,16 +1813,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
     );
   }
 
-  /// Heuristic split for replies that contain planning prose but no
-  /// THINKING_START/THINKING_END markers. Returns null if the text does not
-  /// look like it has a reasoning preamble.
   _ParsedResponse? _splitUnmarkedReasoning(
     String text, {
     required bool isFinal,
   }) {
     if (text.trim().isEmpty) return null;
 
-    // Evidence that the leading text is planning/reasoning scaffolding.
     final head = text.length > 400 ? text.substring(0, 400) : text;
     final hasPlanMarkers =
         head.contains('**Plan:**') ||
@@ -1859,9 +1831,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
     if (!hasPlanMarkers) return null;
 
-    // Where does the real answer begin? Prefer the topic tag line, then the
-    // first Markdown heading after the plan block, then a blank-line break
-    // followed by a heading/paragraph.
     int? cut;
 
     final topicMatch = RegExp(
@@ -1874,14 +1843,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     if (cut == null) {
-      // First Markdown heading (##, ###) — typical answer opener.
       final headingMatch = RegExp(r'\n#{1,4}\s').firstMatch(text);
       if (headingMatch != null) cut = headingMatch.start;
     }
 
     if (cut == null && isFinal) {
-      // Last resort at end of stream: split at the last blank line before a
-      // sizeable tail, so the answer is not lost.
       final idx = text.lastIndexOf('\n\n');
       if (idx > 0 && text.length - idx > 200) cut = idx;
     }
@@ -1892,8 +1858,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     final answer = text.substring(cut).trim();
     if (thinking.isEmpty) return null;
 
-    // During streaming, if we have no answer yet, keep everything in thinking
-    // so the dropdown fills and the main bubble stays empty.
     if (answer.isEmpty) {
       return _ParsedResponse(thinkingProcess: thinking, finalResponse: '');
     }
@@ -1901,11 +1865,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     return _ParsedResponse(thinkingProcess: thinking, finalResponse: answer);
   }
 
-  /// Honest status label. We only know:
-  ///  - whether web search grounding fired (real signal),
-  ///  - whether reasoning text is arriving (real signal),
-  ///  - whether the final answer has started (real signal).
-  /// We do NOT claim specific internal stages.
   String _thinkingPhaseLabel(String thinkingTextSoFar) {
     if (_hasWebSearchGrounding) {
       return '🌐 Searching the web...';
@@ -1980,8 +1939,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
       final newlyAddedKeys = <dynamic>[];
 
       try {
-        // Write the replacement history first. The old records remain intact
-        // until every new record has been added successfully.
         for (final message in _messages) {
           final chatMsg = ChatMessageHive(
             text: message.text,
@@ -1999,7 +1956,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
           newlyAddedKeys.add(key);
         }
       } catch (_) {
-        // Roll back only this attempted write. Previously saved messages stay.
         for (final key in newlyAddedKeys) {
           if (_chatBox.containsKey(key)) {
             await _chatBox.delete(key);
@@ -2008,7 +1964,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
         rethrow;
       }
 
-      // New history is now safely stored; remove the previous snapshot.
       for (final msg in oldMessages) {
         await msg.delete();
       }
@@ -2109,11 +2064,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
       final lastAiMsg = _messages.lastWhere(
         (m) => !m.isUser && m.isIncomplete && !m.isError,
         orElse:
-            () => ChatMessage(
-              text: '',
-              isUser: false,
-              timestamp: DateTime.now(),
-            ),
+            () =>
+                ChatMessage(text: '', isUser: false, timestamp: DateTime.now()),
       );
       _lastIncompleteResponse = lastAiMsg.text;
 
@@ -2191,6 +2143,15 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
     await _cancelCurrentStream();
 
+    final modelObj = _availableModels.firstWhere(
+      (m) => m.id == _selectedModel,
+      orElse: () => _availableModels.first,
+    );
+    final bool searchActiveForTurn = _willUseSearchForModel(
+      modelObj.id,
+      modelObj.provider,
+    );
+
     if (mounted) {
       setState(() {
         _isSendingMessage = true;
@@ -2199,7 +2160,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _currentThinkingProcess = '';
         _isThinkingComplete = false;
         _isThinkingPhase = false;
-        _currentActivityLabel = '🧠 Thinking...';
+        _currentActivityLabel =
+            searchActiveForTurn
+                ? '🌐 Searching & thinking...'
+                : '🧠 Thinking...';
         _hasWebSearchGrounding = false;
         _currentStreamText = '';
         _thinkingPhaseStartedAt = null;
@@ -2217,7 +2181,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
           );
           _messageKeys.add(GlobalKey());
           _activeErrorIndex = null;
-          // New user turn -> bump visible turn.
           _currentVisibleTurn = _messages.where((m) => m.isUser).length;
         }
       });
@@ -2274,11 +2237,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                 final hasThinkingEnd = accumulatedResponse.contains(
                   'THINKING_END',
                 );
-
-                // The thinking phase is "on" when there is reasoning text to
-                // show, whether it arrived via markers or via the unmarked
-                // heuristic. This is what makes the dropdown populate live
-                // for replies that ignore the marker instruction.
                 final hasReasoningToShow = _currentThinkingProcess.isNotEmpty;
 
                 if (hasThinkingStart && !hasThinkingEnd) {
@@ -2294,13 +2252,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
                     _currentActivityLabel = '✨ Finalizing the answer...';
                   }
                 } else if (hasReasoningToShow && parsed.finalResponse.isEmpty) {
-                  // Unmarked reasoning still streaming: keep phase on so the
-                  // activity pill and dropdown stay visible.
                   _isThinkingPhase = true;
                   _thinkingPhaseStartedAt ??= DateTime.now();
                 } else if (parsed.finalResponse.isNotEmpty) {
-                  // The answer has started. End the thinking phase and stop
-                  // the stopwatch so the panel shows a real duration.
                   if (!_isThinkingComplete && _thinkingStopwatch.isRunning) {
                     _thinkingStopwatch.stop();
                   }
@@ -2308,7 +2262,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                   _isThinkingPhase = false;
                 }
 
-                // Only the final-response portion is streamed into the bubble.
                 _currentStreamText = _stripTopicTag(parsed.finalResponse);
               } else {
                 _currentStreamText = _stripTopicTag(accumulatedResponse);
@@ -2340,7 +2293,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
         onDone: () async {
           if (!mounted || streamFailed) return;
 
-          // Detect a stream that completed with HTTP 200 without delivering any text.
           if (accumulatedResponse.trim().isEmpty &&
               _currentStreamText.trim().isEmpty) {
             _showErrorBubble(
@@ -2358,8 +2310,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             accumulatedResponse,
             isFinal: true,
           );
-          // Use only a valid, final parsed summary. Streaming state may contain
-          // an unfinished block that was promoted into the answer as fallback.
           final thinkingText =
               parsedResponse.thinkingProcess.isNotEmpty
                   ? parsedResponse.thinkingProcess
@@ -2400,7 +2350,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
           final bool seemsIncomplete = _checkIfResponseIncomplete(finalOutput);
 
           setState(() {
-            // If a previous error bubble exists, remove it now that we succeeded.
             if (_activeErrorIndex != null &&
                 _activeErrorIndex! < _messages.length &&
                 _messages[_activeErrorIndex!].isError) {
@@ -2409,7 +2358,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                 _messageKeys.removeAt(_activeErrorIndex!);
               }
             }
-            _activeErrorIndex = null; // Reset the index
+            _activeErrorIndex = null;
 
             if (seemsIncomplete) {
               _lastIncompleteResponse = finalOutput;
@@ -2517,8 +2466,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   void _startAutoScrollTimer() {
-    // Auto-follow is driven by incoming chunks, not a periodic timer.
-    // A timer repeatedly jumping to maxScrollExtent can prevent manual scrolling.
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
   }
@@ -2528,8 +2475,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients || _userScrolledUp) return;
       final position = _scrollController.position;
-      // Never interrupt an active user drag/fling. Subsequent chunks will
-      // resume following only if the user returns to the bottom.
       if (position.isScrollingNotifier.value) return;
       try {
         _scrollController.jumpTo(position.maxScrollExtent);
@@ -2873,8 +2818,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             (a, b) => b.lastMessageTimestamp.compareTo(a.lastMessageTimestamp),
           );
 
-    // Deduplicate only by conversation ID so distinct chats with identical
-    // opening prompts are never deleted.
     final uniqueById = <String, ConversationHive>{};
     for (final conv in allConversations) {
       uniqueById.putIfAbsent(conv.id, () => conv);
@@ -3043,7 +2986,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                       const SizedBox(height: 16),
 
                       _buildSettingsSection(
-                        title: '🌐 Accuracy',
+                        title: '🌐 Accuracy & Search',
                         children: [
                           SwitchListTile(
                             title: const Text(
@@ -3051,7 +2994,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                               style: TextStyle(color: Colors.white),
                             ),
                             subtitle: const Text(
-                              'Use Google Search grounding (Paid Tier for Gemini 3.5/4).',
+                              'Live search on Gemini 2.5 Flash-Lite, Robotics ER 2 & Groq.',
                               style: TextStyle(color: Colors.white54),
                             ),
                             value: _alwaysSearchForAccuracy,
@@ -3063,6 +3006,28 @@ At the very start of your reply, output a topic tag on its own line in this exac
                               if (mounted) {
                                 setState(
                                   () => _alwaysSearchForAccuracy = value,
+                                );
+                              }
+                            },
+                          ),
+                          SwitchListTile(
+                            title: const Text(
+                              'Search on Gemini 3 & 4 (Paid Tier)',
+                              style: TextStyle(color: Colors.white),
+                            ),
+                            subtitle: const Text(
+                              'Keep OFF on Free Tier so 3.x & 4 models work without 429.',
+                              style: TextStyle(color: Colors.white54),
+                            ),
+                            value: _paidTierSearchForNewModels,
+                            activeColor: Colors.orange,
+                            onChanged: (value) {
+                              sheetSetState(
+                                () => _paidTierSearchForNewModels = value,
+                              );
+                              if (mounted) {
+                                setState(
+                                  () => _paidTierSearchForNewModels = value,
                                 );
                               }
                             },
@@ -3656,7 +3621,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     );
   }
 
-  /// Jump dialog with live suggestions.
   Future<void> _showJumpToTurnDialog() async {
     final controller = TextEditingController();
     final userTurns = <int, String>{};
@@ -3818,8 +3782,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     _userScrolledUp = false;
     _showScrollButton = false;
 
-    // ListView.builder only creates nearby rows. A distant row's GlobalKey
-    // has no context until we first scroll close to its estimated position.
     final measuredHeights = <int, double>{};
     var measuredTotal = 0.0;
     for (var i = 0; i < _messageKeys.length && i < _messages.length; i++) {
@@ -3850,8 +3812,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
       curve: Curves.easeOutCubic,
     );
 
-    // The approximate jump should now have built the target row. Align its
-    // beginning, not the end of the conversation, then update the turn marker.
     for (var attempt = 0; attempt < 4; attempt++) {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
@@ -3887,7 +3847,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
         } else if (targetIndex > lastBuiltIndex) {
           nextOffset += averageHeight * (targetIndex - lastBuiltIndex);
         } else {
-          // The target is in the list's built range; give layout one more frame.
           await WidgetsBinding.instance.endOfFrame;
           continue;
         }
@@ -3942,9 +3901,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     );
   }
 
-  /// The header strip. Chips rotate INSTANTLY every 5 minutes:
-  /// the first chip disappears, everything shifts left, first goes
-  /// to the end. No animation.
   Widget _buildHeaderStrip() {
     final modelName =
         _availableModels
@@ -3955,7 +3911,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             .name;
     final topicLabel = _topicForTurn(_currentVisibleTurn);
 
-    // Order matters. Jump is between New and History.
     final chips = <Widget>[
       _buildHeaderChip(
         icon: Icons.model_training,
@@ -4021,7 +3976,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
       ),
     ];
 
-    // Apply rotation: chips shifted left by _headerRotation.
     final rotated = <Widget>[];
     for (int i = 0; i < chips.length; i++) {
       rotated.add(chips[(_headerRotation + i) % chips.length]);
@@ -4040,8 +3994,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
     );
   }
 
-  /// "Clear" chip — only clears the *current* conversation, not all
-  /// history. So the user can't accidentally lose other chats.
   Future<void> _confirmClearCurrentChat() async {
     if (_messages.isEmpty) return;
     final confirmed = await showDialog<bool>(
@@ -4069,6 +4021,15 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   Widget _buildGeminiAPIChat() {
+    final currentModel = _availableModels.firstWhere(
+      (m) => m.id == _selectedModel,
+      orElse: () => _availableModels.first,
+    );
+    final bool liveSearchActive = _willUseSearchForModel(
+      currentModel.id,
+      currentModel.provider,
+    );
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -4097,10 +4058,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             icon: const Icon(Icons.model_training, color: Colors.orange),
             tooltip: 'Change Model',
             itemBuilder: (context) {
-              final currentModel = _availableModels.firstWhere(
-                (m) => m.id == _selectedModel,
-                orElse: () => _availableModels.first,
-              );
               return [
                 PopupMenuItem<String>(
                   value: 'header',
@@ -4171,18 +4128,21 @@ At the very start of your reply, output a topic tag on its own line in this exac
                               children: [
                                 Row(
                                   children: [
-                                    Text(
-                                      model.name,
-                                      style: TextStyle(
-                                        color:
-                                            isActive
-                                                ? Colors.white
-                                                : Colors.green,
-                                        fontSize: 14,
-                                        fontWeight:
-                                            isActive
-                                                ? FontWeight.bold
-                                                : FontWeight.normal,
+                                    Flexible(
+                                      child: Text(
+                                        model.name,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color:
+                                              isActive
+                                                  ? Colors.white
+                                                  : Colors.green,
+                                          fontSize: 14,
+                                          fontWeight:
+                                              isActive
+                                                  ? FontWeight.bold
+                                                  : FontWeight.normal,
+                                        ),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -4372,7 +4332,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                     Column(
                       children: [
                         _buildHeaderStrip(),
-
                         Expanded(
                           child:
                               _messages.isEmpty && _currentStreamText.isEmpty
@@ -4388,7 +4347,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         ),
                                         const SizedBox(height: 16),
                                         Text(
-                                          'Welcome to ${_availableModels.firstWhere((m) => m.id == _selectedModel, orElse: () => _availableModels.first).name}',
+                                          'Welcome to ${currentModel.name}',
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontSize: 20,
@@ -4405,9 +4364,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
-                                          'Temperature: ${_temperature.toStringAsFixed(1)} | Streaming: ${_enableStreaming ? "Enabled" : "Disabled"}',
-                                          style: const TextStyle(
-                                            color: Colors.blue,
+                                          'Live Search: ${liveSearchActive ? "ON" : "OFF (Free Tier)"} | Streaming: ${_enableStreaming ? "Enabled" : "Disabled"}',
+                                          style: TextStyle(
+                                            color:
+                                                liveSearchActive
+                                                    ? Colors.tealAccent
+                                                    : Colors.orangeAccent,
                                             fontSize: 12,
                                           ),
                                         ),
@@ -4491,7 +4453,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
                                         for (int i = 0; i <= index; i++) {
                                           if (_messages[i].isUser) turnNumber++;
                                         }
-                                        // Find the nearest preceding user message that prompted this AI response
                                         String? promptForThisMsg;
                                         if (!_messages[index].isUser) {
                                           for (int k = index - 1; k >= 0; k--) {
@@ -4957,16 +4918,6 @@ class _ChatHistoryScreenState extends State<_ChatHistoryScreen> {
   }
 }
 
-class _SmartContextPayload {
-  final String? systemInstruction;
-  final List<Map<String, dynamic>> contents;
-
-  _SmartContextPayload({
-    required this.systemInstruction,
-    required this.contents,
-  });
-}
-
 class _ApiException implements Exception {
   final int? statusCode;
   final String rawBody;
@@ -5194,8 +5145,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
     );
   }
 
-  /// Code block now shows a COPY button directly on the left, next
-  /// to the language name. Design mirrors the TABLE block.
   Widget _buildCodeBlock(_CodeBlock block, int index) {
     return Container(
       width: double.infinity,
@@ -5230,7 +5179,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                // Copy button right next to the label.
                 GestureDetector(
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: block.code));
@@ -5296,9 +5244,7 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
     );
   }
 
-  /// Table header row now has a COPY button right next to "TABLE".
   Widget _buildTable(List<List<String>> rows) {
-    // Flatten for copy: tab-separated values per row.
     final buffer = StringBuffer();
     for (final row in rows) {
       buffer.writeln(row.join('\t'));
@@ -5330,7 +5276,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                // Copy button next to the TABLE label.
                 GestureDetector(
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: tableText));
@@ -5528,7 +5473,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
       final line = lines[i];
       final trimmedLeft = line.trimLeft();
 
-      // Fenced code block: render it exactly at its original position.
       if (trimmedLeft.startsWith('```')) {
         flushPlainText();
         final language = trimmedLeft.substring(3).trim();
@@ -5556,21 +5500,18 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
             ),
           );
         } else if (!foundClosingFence) {
-          // Empty, unterminated fences should not silently erase content.
           plainText.writeln('```$language');
         }
         continue;
       }
 
-      // A Markdown table is recognized by a header row followed by a valid
-      // separator row. It is rendered inline between the surrounding text.
       if (i + 1 < lines.length &&
           isPipeRow(line) &&
           isTableSeparator(lines[i + 1])) {
         flushPlainText();
         final tableRows = <List<String>>[];
         tableRows.add(tableCells(lines[i]));
-        i += 2; // Skip the Markdown separator row.
+        i += 2;
         while (i < lines.length && isPipeRow(lines[i])) {
           tableRows.add(tableCells(lines[i]));
           i++;
@@ -5803,8 +5744,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
               ),
             ),
           ),
-
-          // Report Button (Next to Copy)
           if (widget.showReportButton)
             InkWell(
               onTap: _reportMessage,
@@ -5834,7 +5773,6 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
                 ),
               ),
             ),
-
           if (widget.onRetryPressed != null)
             InkWell(
               onTap: widget.onRetryPressed,
@@ -5869,10 +5807,7 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
     );
   }
 
-  /// Opens a pre-filled email with the user's prompt and the AI response.
   void _reportMessage() async {
-    // We will build the body.
-    // For now, we pass the AI response.
     final String body = '''
 Hello Denis,
 
