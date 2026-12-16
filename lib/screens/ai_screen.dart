@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -924,10 +925,11 @@ class _AIScreenState extends State<AIScreen>
     return false;
   }
 
-  List<Map<String, dynamic>> _buildSmartContext(
+  _SmartContextPayload _buildSmartContext(
     String currentPrompt,
     List<Uint8List>? currentImages, {
     bool useSearchGrounding = true,
+    bool useNativeSystemInstruction = true,
   }) {
     final List<Map<String, dynamic>> contents = [];
     final bool hasProfileBox = Hive.isBoxOpen('user_profile');
@@ -1019,28 +1021,33 @@ At the very start of your reply, output a topic tag on its own line in this exac
           '\n\nOUTPUT FORMAT (STRICT): Begin your reply with the literal token THINKING_START. Then write a DETAILED user-facing explanation of your approach: how you understand the request, your plan, the steps you will take, and the checks you will run. This may be several paragraphs and should be as long as the task needs. Then write the literal token THINKING_END. Immediately after THINKING_END, write the COMPLETE final answer (explanations, calculations, equations, examples, tables, conclusions). Never put the final answer inside the thinking block. The thinking block is a user-facing approach summary, not private chain-of-thought — do not include raw internal deliberation, only a clear explanation of what you are doing and why.';
     }
 
-    contents.add({
-      'role': 'user',
-      'parts': [
-        {'text': systemPrompt},
-      ],
-    });
+    if (!useNativeSystemInstruction) {
+      // Groq proxy reads `contents`, so preserve the system turn there.
+      contents.add({
+        'role': 'user',
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      });
 
-    contents.add({
-      'role': 'model',
-      'parts': [
-        {
-          'text':
-              'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${useSearchGrounding ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
-        },
-      ],
-    });
+      contents.add({
+        'role': 'model',
+        'parts': [
+          {
+            'text':
+                'Understood. I will use the full conversation history as real memory.${hasUserInfo && userName.isNotEmpty ? ' I know your name is $userName.' : ''} Current date: $currentDate.${useSearchGrounding ? ' I will verify with Google Search before answering.' : ''} I will think deeply and review my draft before responding.${_enableThinking ? ' I will use the thinking format.' : ''} I will follow the formatting rules: no LaTeX, math in plain text, Cout/Cin not C_{out}/C_{in}, AND/OR/XOR/NOT in words.',
+          },
+        ],
+      });
+    }
 
     if (_messages.isNotEmpty) {
       final chatMessages =
           _messages
               .where(
                 (msg) =>
+                    !msg.isError &&
+                    msg.text.trim().isNotEmpty &&
                     !msg.text.contains('I understand') &&
                     !msg.text.contains('Understood'),
               )
@@ -1066,19 +1073,24 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ...chatMessages.skip(chatMessages.length - (_maxContextMessages - 2)),
         ];
 
-        contents.add({
-          'role': 'user',
-          'parts': [
-            {'text': '[Earlier conversation history omitted for brevity]'},
-          ],
-        });
+        if (useNativeSystemInstruction) {
+          systemPrompt +=
+              '\n\n[Note: Earlier conversation history was omitted for brevity.]';
+        } else {
+          contents.add({
+            'role': 'user',
+            'parts': [
+              {'text': '[Earlier conversation history omitted for brevity]'},
+            ],
+          });
 
-        contents.add({
-          'role': 'model',
-          'parts': [
-            {'text': 'Noted. I\'ll keep that context in mind.'},
-          ],
-        });
+          contents.add({
+            'role': 'model',
+            'parts': [
+              {'text': 'Noted. I\'ll keep that context in mind.'},
+            ],
+          });
+        }
       }
 
       for (final msg in contextMessages) {
@@ -1089,6 +1101,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ],
         });
       }
+
+      // Gemini 3.5+ and Gemini 4 reject requests ending with a prefilled model
+      // turn before the current user turn if consecutive model turns occurred.
+      // Ensure we never end history on an empty/dangling state.
     }
 
     final List<Map<String, dynamic>> currentParts = [
@@ -1128,7 +1144,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     contents.add({'role': 'user', 'parts': currentParts});
-    return contents;
+    return _SmartContextPayload(
+      systemInstruction: useNativeSystemInstruction ? systemPrompt : null,
+      contents: contents,
+    );
   }
 
   String _stripTopicTag(String text) {
@@ -1145,6 +1164,15 @@ At the very start of your reply, output a topic tag on its own line in this exac
         lower.contains('search tool') ||
         (lower.contains('tool') && lower.contains('not supported')) ||
         (lower.contains('tool') && lower.contains('free tier'));
+  }
+
+  bool _shouldOmitSamplingParams(String modelId, String provider) {
+    if (provider != 'gemini') return false;
+    return modelId.startsWith('gemini-3.5') ||
+        modelId.startsWith('gemini-3.6') ||
+        modelId.startsWith('gemini-3.7') ||
+        modelId.startsWith('gemini-3.8') ||
+        modelId.startsWith('gemini-4');
   }
 
   String _extractUpstreamMessage(String raw) {
@@ -1184,7 +1212,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           lower.contains('resource_exhausted') ||
           lower.contains('quota') ||
           lower.contains('rate limit')) {
-        return '⚠️ Quota or Rate Limit Exceeded (HTTP $code)\n\n'
+        return '⚠️ Usage Limit / Quota Exceeded (HTTP $code)\n\n'
             'You hit the free-tier request or token limit for $_selectedModel.\n\n'
             'Details: $detail';
       }
@@ -1270,6 +1298,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
     final headers = {'Content-Type': 'application/json'};
 
     final bool wantSearchTool = _alwaysSearchForAccuracy || _enableWebSearch;
+    final bool omitSamplingParams = _shouldOmitSamplingParams(
+      _selectedModel,
+      provider,
+    );
     final int maxOutTokens =
         _selectedModel.startsWith('gemma-') ? 32768 : 65536;
 
@@ -1277,20 +1309,30 @@ At the very start of your reply, output a topic tag on its own line in this exac
       http.Client client,
       bool includeSearchTool,
     ) async {
-      final contents = _buildSmartContext(
+      final contextPayload = _buildSmartContext(
         prompt,
         images,
         useSearchGrounding: includeSearchTool,
+        useNativeSystemInstruction: provider == 'gemini',
       );
 
+      final generationConfig = <String, dynamic>{
+        if (!omitSamplingParams) 'temperature': _temperature,
+        if (!omitSamplingParams) 'topK': 40,
+        if (!omitSamplingParams) 'topP': 0.95,
+        'maxOutputTokens': maxOutTokens,
+      };
+
       final requestBody = <String, dynamic>{
-        'contents': contents,
-        'generationConfig': {
-          'temperature': _temperature,
-          'topK': 40,
-          'topP': 0.95,
-          'maxOutputTokens': maxOutTokens,
-        },
+        if (contextPayload.systemInstruction != null &&
+            contextPayload.systemInstruction!.isNotEmpty)
+          'systemInstruction': {
+            'parts': [
+              {'text': contextPayload.systemInstruction!},
+            ],
+          },
+        'contents': contextPayload.contents,
+        'generationConfig': generationConfig,
         'safetySettings': [
           {
             'category': 'HARM_CATEGORY_HARASSMENT',
@@ -1330,9 +1372,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     if (kDebugMode) {
-      print(
-        '🔗 Sending request, model=$_selectedModel, streamMode=$streamMode',
-      );
+      print('🔗 Sending request, model=$_selectedModel, streamMode=$streamMode');
       print('📝 Prompt: $prompt');
     }
 
@@ -1342,9 +1382,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
       var streamedResponse = await sendWithGrounding(client, wantSearchTool);
 
-      // Free-tier Gemini models like gemini-3.5-flash-lite and gemini-4-hydrogen
-      // do not allow Google Search grounding on Free Tier keys. If rejected for
-      // grounding, automatically fall back once without the search tool.
+      // Free-tier keys may not permit google_search grounding on newer models
+      // like gemini-3.5-flash-lite and gemini-4-hydrogen. Retry once without
+      // the search tool if the API rejects grounding.
       if (streamedResponse.statusCode != 200 &&
           wantSearchTool &&
           provider == 'gemini') {
@@ -1353,9 +1393,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           streamedResponse.statusCode,
           firstErrorBody,
         )) {
-          onActivity?.call(
-            '⚡ Retrying without Search grounding (Free Tier)...',
-          );
+          onActivity?.call('⚡ Retrying without Search grounding (Free Tier)...');
           streamedResponse = await sendWithGrounding(client, false);
         } else {
           throw _ApiException(
@@ -1399,10 +1437,9 @@ At the very start of your reply, output a topic tag on its own line in this exac
             final jsonData = jsonDecode(jsonString);
             if (jsonData['error'] != null) {
               throw _ApiException(
-                statusCode:
-                    jsonData['error']['code'] is int
-                        ? jsonData['error']['code'] as int
-                        : null,
+                statusCode: jsonData['error']['code'] is int
+                    ? jsonData['error']['code'] as int
+                    : null,
                 rawBody: jsonString,
                 cleanMessage: _extractUpstreamMessage(jsonString),
               );
@@ -1615,7 +1652,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         onActivity: (label) {
           if (!mounted) return;
           setState(() {
-            _hasWebSearchGrounding = true;
+            _hasWebSearchGrounding = !label.contains('without Search');
             _currentActivityLabel = label;
           });
         },
@@ -1673,7 +1710,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
               _messageKeys.add(GlobalKey());
             }
             _resetContinueState();
-            _lastIncompleteResponse = stillIncomplete ? continuedResponse : '';
+            _lastIncompleteResponse =
+                stillIncomplete ? continuedResponse : '';
           });
           await _saveConversation();
         },
@@ -2071,8 +2109,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
       final lastAiMsg = _messages.lastWhere(
         (m) => !m.isUser && m.isIncomplete && !m.isError,
         orElse:
-            () =>
-                ChatMessage(text: '', isUser: false, timestamp: DateTime.now()),
+            () => ChatMessage(
+              text: '',
+              isUser: false,
+              timestamp: DateTime.now(),
+            ),
       );
       _lastIncompleteResponse = lastAiMsg.text;
 
@@ -4914,6 +4955,16 @@ class _ChatHistoryScreenState extends State<_ChatHistoryScreen> {
       }
     });
   }
+}
+
+class _SmartContextPayload {
+  final String? systemInstruction;
+  final List<Map<String, dynamic>> contents;
+
+  _SmartContextPayload({
+    required this.systemInstruction,
+    required this.contents,
+  });
 }
 
 class _ApiException implements Exception {
