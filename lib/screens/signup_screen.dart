@@ -1,22 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
-//import 'package:arina_cave/web/web_image_helper.dart';   //  uncomment in web builds
-import 'package:cloud_functions/cloud_functions.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb; // ✅ ADD THIS
-import 'package:flutter/services.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shimmer/shimmer.dart';
-import 'package:http/http.dart' as http;
 
-// Import your services
-import '../services/validation_service.dart';
 import '../constants/app_constants.dart';
+import '../services/validation_service.dart';
 import '../widgets/signup_form_fields.dart';
-//import '../web/web_image_helper.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -33,6 +31,8 @@ class _SignupScreenState extends State<SignupScreen> {
 
   // State variables
   File? _profileImage;
+  Uint8List? _imageBytes;
+  String? _imageName;
   bool _isLoading = false;
   bool _isSubmitting = false;
   bool _emailVerified = false;
@@ -66,24 +66,10 @@ class _SignupScreenState extends State<SignupScreen> {
   final FocusNode _phoneFocus = FocusNode();
   final FocusNode _passwordFocus = FocusNode();
 
-  // Scroll controller
   final ScrollController _scrollController = ScrollController();
-
-  // Web-specific image storage
-  Uint8List? _webImageBytes;
-  String? _webImageName;
-
-  @override
-  void initState() {
-    super.initState();
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-  }
 
   @override
   void dispose() {
-    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-
-    // Dispose focus nodes
     _firstNameFocus.dispose();
     _lastNameFocus.dispose();
     _countryOriginFocus.dispose();
@@ -93,112 +79,71 @@ class _SignupScreenState extends State<SignupScreen> {
     _phoneFocus.dispose();
     _passwordFocus.dispose();
     _scrollController.dispose();
-
     super.dispose();
   }
 
-  // Forgot Password Dialog - Simple scrollable solution
   Future<void> _showForgotPasswordDialog() async {
     final emailController = TextEditingController();
+    final dialogFormKey = GlobalKey<FormState>();
 
     final shouldSend = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
-        return Dialog(
-          insetPadding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 400),
-            child: SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'Reset Password',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Enter your email address to receive a password reset link:',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 20),
-                    TextFormField(
-                      controller: emailController,
-                      decoration: const InputDecoration(
-                        labelText: 'Email',
-                        border: OutlineInputBorder(),
-                        prefixIcon: Icon(Icons.email),
-                      ),
-                      keyboardType: TextInputType.emailAddress,
-                      autofocus: true,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Please enter your email';
-                        }
-                        if (!value.contains('@')) {
-                          return 'Please enter a valid email';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextButton(
-                            onPressed:
-                                () => Navigator.pop(dialogContext, false),
-                            child: const Text('Cancel'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () {
-                              final email = emailController.text.trim();
-                              if (email.isEmpty || !email.contains('@')) {
-                                ScaffoldMessenger.of(
-                                  dialogContext,
-                                ).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Please enter a valid email address',
-                                    ),
-                                  ),
-                                );
-                                return;
-                              }
-                              FocusScope.of(dialogContext).unfocus();
-                              Navigator.pop(dialogContext, true);
-                            },
-                            child: const Text('Send Reset Link'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+        return AlertDialog(
+          title: const Text('Reset Password'),
+          content: Form(
+            key: dialogFormKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Enter your email address to receive a password reset link:',
                 ),
-              ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: emailController,
+                  decoration: const InputDecoration(
+                    labelText: 'Email',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.email),
+                  ),
+                  keyboardType: TextInputType.emailAddress,
+                  autofocus: true,
+                  validator: ValidationService.validateEmail,
+                ),
+              ],
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (dialogFormKey.currentState?.validate() ?? false) {
+                  FocusScope.of(dialogContext).unfocus();
+                  Navigator.pop(dialogContext, true);
+                }
+              },
+              child: const Text('Send Reset Link'),
+            ),
+          ],
         );
       },
     );
 
-    if (shouldSend == true && mounted) {
-      await _sendPasswordResetEmail(emailController.text.trim());
+    final emailToReset = emailController.text.trim();
+    emailController.dispose();
+
+    if (shouldSend == true && mounted && emailToReset.isNotEmpty) {
+      await _sendPasswordResetEmail(emailToReset);
     }
   }
 
   Future<void> _sendPasswordResetEmail(String email) async {
     try {
       await _auth.sendPasswordResetEmail(email: email);
-
       if (mounted) {
         _showSuccessSnackBar('Password reset email sent! Check your inbox.');
       }
@@ -209,44 +154,40 @@ class _SignupScreenState extends State<SignupScreen> {
     }
   }
 
+  // Works identically on Android, iOS, and Web without WebImageHelper
   Future<void> _pickImage() async {
     try {
       FocusScope.of(context).unfocus();
 
-      if (kIsWeb) {
-        // dont ever remore this will be uncomented during web builds
-        // Web: Use the web helper
-       /* final bytes = await WebImageHelper.pickImage();
-        if (bytes != null) {
-          setState(() {
-            _webImageBytes = bytes;
-            _profileImage = File(''); // Placeholder for web
-            _webImageName = 'profile.jpg';
-          });
-          _showSuccessSnackBar('Image selected successfully!');
-        }  */ 
-      } else {
-        // Mobile: Use image_picker
-        final pickedFile = await _picker.pickImage(
-          source: ImageSource.gallery,
-          maxWidth: AppConstants.maxImageSize,
-          maxHeight: AppConstants.maxImageSize,
-          imageQuality: AppConstants.imageQuality,
-        );
+      final pickedFile = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: AppConstants.maxImageSize,
+        maxHeight: AppConstants.maxImageSize,
+        imageQuality: AppConstants.imageQuality,
+      );
 
-        if (pickedFile != null && mounted) {
-          final file = File(pickedFile.path);
+      if (pickedFile == null) return;
 
-          // Validate file size (5MB limit)
-          if (file.lengthSync() > 5 * 1024 * 1024) {
-            _showErrorSnackBar('Image must be less than 5MB');
-            return;
-          }
-
-          setState(() => _profileImage = file);
-          _showSuccessSnackBar('Image selected successfully!');
+      final bytes = await pickedFile.readAsBytes();
+      if (bytes.lengthInBytes > 5 * 1024 * 1024) {
+        if (mounted) {
+          _showErrorSnackBar('Image must be less than 5MB');
         }
+        return;
       }
+
+      if (!mounted) return;
+      final fileName =
+          pickedFile.name.isNotEmpty ? pickedFile.name : 'profile.jpg';
+
+      setState(() {
+        _imageBytes = bytes;
+        _imageName = fileName;
+        // On web, keep a File reference for ValidationService compatibility;
+        // actual preview and upload always use _imageBytes on all platforms.
+        _profileImage = kIsWeb ? File(fileName) : File(pickedFile.path);
+      });
+      _showSuccessSnackBar('Photo selected successfully!');
     } catch (e) {
       if (mounted) {
         _showErrorSnackBar('Failed to pick image: ${e.toString()}');
@@ -255,8 +196,7 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Future<String?> _uploadProfileImage(String userId) async {
-    // Check if we have an image
-    if (_profileImage == null && _webImageBytes == null) return null;
+    if (_imageBytes == null) return null;
 
     try {
       final HttpsCallable callable = FirebaseFunctions.instance.httpsCallable(
@@ -264,80 +204,77 @@ class _SignupScreenState extends State<SignupScreen> {
       );
 
       final results = await callable();
-      final signature = results.data['signature'];
+      final signature = results.data['signature'].toString();
       final timestamp = results.data['timestamp'].toString();
-      final apiKey = results.data['api_key'];
-      final cloudName = results.data['cloud_name'];
-      final folder = results.data['folder'];
+      final apiKey = results.data['api_key'].toString();
+      final cloudName = results.data['cloud_name'].toString();
+      final folder = results.data['folder'].toString();
 
       final uploadUrl =
           'https://api.cloudinary.com/v1_1/$cloudName/image/upload';
 
-      http.MultipartRequest request;
-
-      if (kIsWeb && _webImageBytes != null) {
-        // Web: Upload from bytes
-        request =
-            http.MultipartRequest('POST', Uri.parse(uploadUrl))
-              ..fields['api_key'] = apiKey
-              ..fields['timestamp'] = timestamp
-              ..fields['signature'] = signature
-              ..fields['folder'] = folder
-              ..files.add(
-                http.MultipartFile.fromBytes(
-                  'file',
-                  _webImageBytes!,
-                  filename: _webImageName ?? 'profile.jpg',
-                ),
-              );
-      } else if (_profileImage != null && _profileImage!.path.isNotEmpty) {
-        // Mobile: Upload from file
-        request =
-            http.MultipartRequest('POST', Uri.parse(uploadUrl))
-              ..fields['api_key'] = apiKey
-              ..fields['timestamp'] = timestamp
-              ..fields['signature'] = signature
-              ..fields['folder'] = folder
-              ..files.add(
-                await http.MultipartFile.fromPath('file', _profileImage!.path),
-              );
-      } else {
-        return null;
-      }
+      final request =
+          http.MultipartRequest('POST', Uri.parse(uploadUrl))
+            ..fields['api_key'] = apiKey
+            ..fields['timestamp'] = timestamp
+            ..fields['signature'] = signature
+            ..fields['folder'] = folder
+            ..files.add(
+              http.MultipartFile.fromBytes(
+                'file',
+                _imageBytes!,
+                filename: _imageName ?? 'profile.jpg',
+              ),
+            );
 
       final response = await request.send();
       final responseData = await response.stream.bytesToString();
       final jsonResponse = json.decode(responseData);
 
-      if (response.statusCode == 200) {
-        return jsonResponse['secure_url'];
-      } else {
-        throw 'Upload failed: ${response.reasonPhrase}';
+      if (response.statusCode == 200 && jsonResponse['secure_url'] != null) {
+        return jsonResponse['secure_url'] as String;
       }
+      throw Exception('Upload failed: ${response.reasonPhrase}');
     } catch (e) {
       debugPrint('Error uploading to Cloudinary: $e');
-      throw 'Image upload failed: ${e.toString()}';
+      throw Exception('Image upload failed. Please try again.');
     }
   }
 
   Future<void> _saveUserData(String userId, String? profileImageUrl) async {
+    final firstName = _firstName.trim();
+    final lastName = _lastName.trim();
+    final fullName = '$firstName $lastName'.trim();
+    final email = _email.trim();
+    final userNameHandle =
+        email
+            .split('@')
+            .first
+            .replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '')
+            .toLowerCase();
+
     final userData = <String, dynamic>{
-      'firstName': _firstName,
-      'lastName': _lastName,
-      'fullName': '$_firstName $_lastName',
+      'firstName': firstName,
+      'lastName': lastName,
+      'fullName': fullName,
+      'userName': userNameHandle,
+      'email': email,
+      'userEmail': email,
       'gender': _gender,
       'interestedIn': _interestedIn,
       'relationshipStatus': _relationshipStatus,
       'occupation': _occupation,
       'educationLevel': _educationLevel,
-      'countryOfOrigin': _countryOfOrigin,
-      'countryOfResidence': _countryOfResidence,
-      'city': _city,
-      'phoneNumber': _phoneNumber,
-      'hobbies': _hobbies,
-      'userEmail': _email,
-      'profilePictureUrl': profileImageUrl,
+      'countryOfOrigin': _countryOfOrigin.trim(),
+      'countryOfResidence': _countryOfResidence.trim(),
+      'city': _city.trim(),
+      'phoneNumber': _phoneNumber.trim(),
+      'hobbies': List<String>.from(_hobbies),
+      'profilePictureUrl': profileImageUrl ?? '',
       'isOnline': true,
+      'lastSeen': FieldValue.serverTimestamp(),
+      'unreadNotificationCount': 0,
+      'emailVerified': false,
       'emailVisibility': false,
       'phoneVisibility': false,
       'createdAt': FieldValue.serverTimestamp(),
@@ -348,32 +285,38 @@ class _SignupScreenState extends State<SignupScreen> {
       userData['dateOfBirth'] = Timestamp.fromDate(_dateOfBirth!);
     }
 
-    await _firestore.collection('users').doc(userId).set(userData);
+    await _firestore
+        .collection('users')
+        .doc(userId)
+        .set(userData, SetOptions(merge: true));
   }
 
-  // Enhanced Signup with Comprehensive Validation
   Future<void> _signUp() async {
-    // Use ValidationService for comprehensive validation
+    FocusScope.of(context).unfocus();
+
+    // Trigger inline form field error highlights
+    _formKey.currentState?.validate();
+
     final validationResults = ValidationService.validateSignupForm(
-      firstName: _firstName,
-      lastName: _lastName,
-      email: _email,
+      firstName: _firstName.trim(),
+      lastName: _lastName.trim(),
+      email: _email.trim(),
       password: _password,
-      countryOfOrigin: _countryOfOrigin,
-      countryOfResidence: _countryOfResidence,
-      city: _city,
+      countryOfOrigin: _countryOfOrigin.trim(),
+      countryOfResidence: _countryOfResidence.trim(),
+      city: _city.trim(),
       dateOfBirth: _dateOfBirth,
       hobbies: _hobbies,
       profileImage: _profileImage,
       agreedToTerms: _agreedToTerms,
-      phoneNumber: _phoneNumber,
+      phoneNumber: _phoneNumber.trim(),
     );
 
     if (!ValidationService.isFormValid(validationResults)) {
       final firstError = ValidationService.getFirstValidationError(
         validationResults,
       );
-      _showErrorSnackBar(firstError ?? 'Please fix validation errors');
+      _showErrorSnackBar(firstError ?? 'Please complete all required fields');
       return;
     }
 
@@ -382,39 +325,43 @@ class _SignupScreenState extends State<SignupScreen> {
       return;
     }
 
-    FocusScope.of(context).unfocus();
     setState(() => _isSubmitting = true);
+    User? createdUser;
 
     try {
-      // Create user with email and password (standard authentication)
       final userCredential = await _auth.createUserWithEmailAndPassword(
-        email: _email,
+        email: _email.trim(),
         password: _password,
       );
-
-      // Upload profile image
-      final profileImageUrl = await _uploadProfileImage(
-        userCredential.user!.uid,
-      );
-
-      // Save user data to Firestore
-      await _saveUserData(userCredential.user!.uid, profileImageUrl);
-
-      // Send email verification (standard verification email)
-      await userCredential.user!.sendEmailVerification();
-
-      if (mounted) {
-        setState(() {
-          _emailVerified = false;
-          _isSubmitting = false;
-        });
-        _showSuccessSnackBar(
-          'Account created! Verification email sent. Please check your inbox.',
-        );
-
-        // Show verification screen
-        _showVerificationScreen();
+      createdUser = userCredential.user;
+      if (createdUser == null) {
+        throw Exception('Failed to create user account.');
       }
+
+      // Set Firebase Auth displayName
+      final fullName = '${_firstName.trim()} ${_lastName.trim()}'.trim();
+      await createdUser.updateDisplayName(fullName);
+
+      // Upload profile image & save Firestore profile
+      final profileImageUrl = await _uploadProfileImage(createdUser.uid);
+      await _saveUserData(createdUser.uid, profileImageUrl);
+
+      // Send verification email (do not fail signup if throttled)
+      try {
+        await createdUser.sendEmailVerification();
+      } catch (e) {
+        debugPrint('Verification email send warning: $e');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _emailVerified = false;
+        _isSubmitting = false;
+      });
+      _showSuccessSnackBar(
+        'Account created! Verification email sent. Please check your inbox.',
+      );
+      _showVerificationScreen();
     } on FirebaseAuthException catch (e) {
       String errorMessage;
       switch (e.code) {
@@ -440,26 +387,43 @@ class _SignupScreenState extends State<SignupScreen> {
         default:
           errorMessage = 'Signup failed: ${e.message}';
       }
-      _showErrorSnackBar(errorMessage);
-      setState(() => _isSubmitting = false);
+      if (mounted) {
+        _showErrorSnackBar(errorMessage);
+        setState(() => _isSubmitting = false);
+      }
     } catch (e) {
-      _showErrorSnackBar('An unexpected error occurred: ${e.toString()}');
-      setState(() => _isSubmitting = false);
+      // Rollback partial Auth user if image upload or Firestore write failed
+      if (createdUser != null) {
+        try {
+          await createdUser.delete();
+        } catch (_) {}
+      }
+      if (mounted) {
+        _showErrorSnackBar('Signup failed: ${e.toString()}');
+        setState(() => _isSubmitting = false);
+      }
     }
   }
 
-  Future<void> _checkEmailVerification() async {
+  Future<void> _checkEmailVerification({BuildContext? dialogContext}) async {
     setState(() => _isLoading = true);
     try {
-      // Reload user to get latest verification status
       await _auth.currentUser?.reload();
       final currentUser = _auth.currentUser;
 
       if (currentUser != null && currentUser.emailVerified) {
-        setState(() => _emailVerified = true);
+        try {
+          await _firestore.collection('users').doc(currentUser.uid).set({
+            'emailVerified': true,
+          }, SetOptions(merge: true));
+        } catch (_) {}
+
+        if (dialogContext != null && dialogContext.mounted) {
+          Navigator.pop(dialogContext);
+        }
         if (mounted) {
+          setState(() => _emailVerified = true);
           _showSuccessSnackBar('Email verified successfully!');
-          // Navigate to home screen
           context.go('/home');
         }
       } else {
@@ -485,27 +449,27 @@ class _SignupScreenState extends State<SignupScreen> {
       context: context,
       barrierDismissible: false,
       builder:
-          (context) => AlertDialog(
+          (dialogCtx) => AlertDialog(
             title: const Row(
               children: [
                 Icon(Icons.mark_email_read, color: Colors.blue),
                 SizedBox(width: 8),
-                Text('Verify Your Email'),
+                Expanded(child: Text('Verify Your Email')),
               ],
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'We\'ve sent a verification email to:',
-                  style: TextStyle(fontSize: 16),
+                  "We've sent a verification email to:",
+                  style: TextStyle(fontSize: 15),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  _email,
+                  _email.trim(),
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
-                    fontSize: 16,
+                    fontSize: 15,
                     color: Colors.blue,
                   ),
                   textAlign: TextAlign.center,
@@ -516,21 +480,22 @@ class _SignupScreenState extends State<SignupScreen> {
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: Colors.blue.shade50,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Column(
+                  child: const Row(
                     children: [
-                      Icon(Icons.sip, color: Colors.blue, size: 24),
-                      SizedBox(height: 8),
-                      Text(
-                        'Tip: Check your spam folder if you don\'t see the email',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12, color: Colors.blue),
+                      Icon(Icons.info_outline, color: Colors.blue, size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Check your spam folder if you don't see the email.",
+                          style: TextStyle(fontSize: 12, color: Colors.blue),
+                        ),
                       ),
                     ],
                   ),
@@ -540,22 +505,19 @@ class _SignupScreenState extends State<SignupScreen> {
             actions: [
               TextButton(
                 onPressed: () {
-                  Navigator.pop(context);
-                  // Go to login screen
+                  Navigator.pop(dialogCtx);
                   context.go('/login');
                 },
                 child: const Text('Go to Login'),
               ),
-              FilledButton(
-                onPressed: () {
-                  _resendVerificationEmail();
-                  Navigator.pop(context);
-                },
+              TextButton(
+                onPressed: _resendVerificationEmail,
                 child: const Text('Resend Email'),
               ),
               FilledButton(
-                onPressed: _checkEmailVerification,
-                child: const Text('I\'ve Verified'),
+                onPressed:
+                    () => _checkEmailVerification(dialogContext: dialogCtx),
+                child: const Text("I've Verified"),
               ),
             ],
           ),
@@ -567,25 +529,30 @@ class _SignupScreenState extends State<SignupScreen> {
       final user = _auth.currentUser;
       if (user != null) {
         await user.sendEmailVerification();
-        _showSuccessSnackBar('Verification email resent!');
+        if (mounted) {
+          _showSuccessSnackBar('Verification email resent!');
+        }
       }
     } catch (e) {
-      _showErrorSnackBar('Failed to resend verification: ${e.toString()}');
+      if (mounted) {
+        _showErrorSnackBar('Failed to resend verification: ${e.toString()}');
+      }
     }
   }
 
   Future<void> _selectDate() async {
     FocusScope.of(context).unfocus();
-
     await Future.delayed(AppConstants.keyboardDismissDelay);
-
     if (!mounted) return;
+
+    final now = DateTime.now();
+    final eighteenYearsAgo = DateTime(now.year - 18, now.month, now.day);
 
     final DateTime? picked = await showDatePicker(
       context: context,
-      initialDate: DateTime.now().subtract(const Duration(days: 365 * 18)),
+      initialDate: _dateOfBirth ?? eighteenYearsAgo,
       firstDate: DateTime(1900),
-      lastDate: DateTime.now().subtract(const Duration(days: 365 * 18)),
+      lastDate: eighteenYearsAgo,
       builder: (BuildContext context, Widget? child) {
         return MediaQuery(
           data: MediaQuery.of(context).copyWith(viewInsets: EdgeInsets.zero),
@@ -604,10 +571,6 @@ class _SignupScreenState extends State<SignupScreen> {
                 backgroundColor: Colors.white,
                 elevation: 4,
               ),
-              textTheme: const TextTheme(
-                bodyLarge: TextStyle(color: Colors.black87),
-                bodyMedium: TextStyle(color: Colors.black87),
-              ),
             ),
             child: child!,
           ),
@@ -620,12 +583,13 @@ class _SignupScreenState extends State<SignupScreen> {
     }
   }
 
-  // Snackbar helpers
   void _showSuccessSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: Colors.green,
+        backgroundColor: Colors.green.shade700,
         duration: AppConstants.snackBarDuration,
         behavior: SnackBarBehavior.floating,
       ),
@@ -633,27 +597,29 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: Colors.red,
+        backgroundColor: Colors.red.shade700,
         duration: AppConstants.snackBarDuration,
         behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
-  bool get _isFormValid {
-    return _profileImage != null &&
+  bool get _isFormReady {
+    return _imageBytes != null &&
         _dateOfBirth != null &&
         _hobbies.isNotEmpty &&
         _agreedToTerms &&
-        _firstName.isNotEmpty &&
-        _lastName.isNotEmpty &&
-        _countryOfOrigin.isNotEmpty &&
-        _countryOfResidence.isNotEmpty &&
-        _city.isNotEmpty &&
-        _email.isNotEmpty &&
+        _firstName.trim().isNotEmpty &&
+        _lastName.trim().isNotEmpty &&
+        _countryOfOrigin.trim().isNotEmpty &&
+        _countryOfResidence.trim().isNotEmpty &&
+        _city.trim().isNotEmpty &&
+        _email.trim().isNotEmpty &&
         _password.length >= AppConstants.minPasswordLength;
   }
 
@@ -672,12 +638,19 @@ class _SignupScreenState extends State<SignupScreen> {
           ),
         ],
       ),
-      body:
-          _isLoading
-              ? _buildShimmerLoader()
-              : _emailVerified
-              ? _buildVerifiedView()
-              : _buildSignupForm(),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child:
+                _isLoading
+                    ? _buildShimmerLoader()
+                    : _emailVerified
+                    ? _buildVerifiedView()
+                    : _buildSignupForm(),
+          ),
+        ),
+      ),
     );
   }
 
@@ -787,7 +760,17 @@ class _SignupScreenState extends State<SignupScreen> {
                     ),
                   ),
                   _buildSubmitButton(),
-                  const SizedBox(height: AppConstants.defaultPadding),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text('Already have an account? '),
+                      TextButton(
+                        onPressed: () => context.go('/login'),
+                        child: const Text('Log In'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -798,13 +781,8 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Widget _buildProfilePictureSection() {
-    // Web: Use web image bytes if available
-    ImageProvider? imageProvider;
-    if (kIsWeb && _webImageBytes != null) {
-      imageProvider = MemoryImage(_webImageBytes!);
-    } else if (_profileImage != null && _profileImage!.path.isNotEmpty) {
-      imageProvider = FileImage(_profileImage!);
-    }
+    final ImageProvider? imageProvider =
+        _imageBytes != null ? MemoryImage(_imageBytes!) : null;
 
     return Semantics(
       label: 'Profile picture upload section',
@@ -820,7 +798,7 @@ class _SignupScreenState extends State<SignupScreen> {
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: imageProvider == null ? Colors.red : Colors.green,
-                  width: 2,
+                  width: 2.5,
                 ),
               ),
               child: Stack(
@@ -858,12 +836,14 @@ class _SignupScreenState extends State<SignupScreen> {
                     ),
                   if (_isSubmitting)
                     Positioned.fill(
-                      child: Container(
-                        color: Colors.black54,
-                        child: const Center(
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
+                      child: ClipOval(
+                        child: Container(
+                          color: Colors.black54,
+                          child: const Center(
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -881,7 +861,6 @@ class _SignupScreenState extends State<SignupScreen> {
               color: imageProvider == null ? Colors.red : Colors.green,
               fontWeight: FontWeight.w500,
             ),
-            textScaler: MediaQuery.of(context).textScaler.clamp(),
           ),
         ],
       ),
@@ -954,7 +933,9 @@ class _SignupScreenState extends State<SignupScreen> {
           icon: Icons.transgender,
           validator:
               (val) => ValidationService.validateRequiredField(val, 'Gender'),
-          onChanged: (val) => setState(() => _gender = val!),
+          onChanged: (val) {
+            if (val != null) setState(() => _gender = val);
+          },
           displayText: (val) => val,
         ),
         const SizedBox(height: AppConstants.defaultPadding),
@@ -968,7 +949,9 @@ class _SignupScreenState extends State<SignupScreen> {
                 val,
                 'Relationship Status',
               ),
-          onChanged: (val) => setState(() => _relationshipStatus = val!),
+          onChanged: (val) {
+            if (val != null) setState(() => _relationshipStatus = val);
+          },
           displayText: (val) => val,
         ),
         const SizedBox(height: AppConstants.defaultPadding),
@@ -980,7 +963,9 @@ class _SignupScreenState extends State<SignupScreen> {
           validator:
               (val) =>
                   ValidationService.validateRequiredField(val, 'Interested In'),
-          onChanged: (val) => setState(() => _interestedIn = val!),
+          onChanged: (val) {
+            if (val != null) setState(() => _interestedIn = val);
+          },
           displayText: (val) => val,
         ),
         const SizedBox(height: AppConstants.defaultPadding),
@@ -992,7 +977,9 @@ class _SignupScreenState extends State<SignupScreen> {
           validator:
               (val) =>
                   ValidationService.validateRequiredField(val, 'Occupation'),
-          onChanged: (val) => setState(() => _occupation = val!),
+          onChanged: (val) {
+            if (val != null) setState(() => _occupation = val);
+          },
           displayText: (val) => val,
         ),
         const SizedBox(height: AppConstants.defaultPadding),
@@ -1006,7 +993,9 @@ class _SignupScreenState extends State<SignupScreen> {
                 val,
                 'Education Level',
               ),
-          onChanged: (val) => setState(() => _educationLevel = val!),
+          onChanged: (val) {
+            if (val != null) setState(() => _educationLevel = val);
+          },
           displayText: (val) => val,
         ),
       ],
@@ -1018,7 +1007,11 @@ class _SignupScreenState extends State<SignupScreen> {
       selectedHobbies: _hobbies,
       onHobbySelected:
           (hobby, selected) => setState(() {
-            selected ? _hobbies.add(hobby) : _hobbies.remove(hobby);
+            if (selected) {
+              if (!_hobbies.contains(hobby)) _hobbies.add(hobby);
+            } else {
+              _hobbies.remove(hobby);
+            }
           }),
       errorText: ValidationService.validateHobbies(_hobbies),
     );
@@ -1115,6 +1108,7 @@ class _SignupScreenState extends State<SignupScreen> {
             ),
             helperText:
                 'Minimum ${AppConstants.minPasswordLength} characters with uppercase, lowercase, number & special character',
+            helperMaxLines: 2,
           ),
           obscureText: _obscurePassword,
           textInputAction: TextInputAction.done,
@@ -1127,61 +1121,59 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Widget _buildTermsAgreement() {
-    return Column(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Checkbox(
-              value: _agreedToTerms,
-              onChanged:
-                  _isSubmitting
-                      ? null
-                      : (value) =>
-                          setState(() => _agreedToTerms = value ?? false),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    children: [
-                      const Text('I agree to the '),
-                      GestureDetector(
-                        onTap: () => context.push('/terms'),
-                        child: const Text(
-                          'Terms of Service',
-                          style: TextStyle(
-                            color: Colors.blue,
-                            decoration: TextDecoration.underline,
-                          ),
+        Checkbox(
+          value: _agreedToTerms,
+          onChanged:
+              _isSubmitting
+                  ? null
+                  : (value) => setState(() => _agreedToTerms = value ?? false),
+        ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  children: [
+                    const Text('I agree to the '),
+                    GestureDetector(
+                      onTap: () => context.push('/terms'),
+                      child: const Text(
+                        'Terms of Service',
+                        style: TextStyle(
+                          color: Colors.blue,
+                          decoration: TextDecoration.underline,
                         ),
-                      ),
-                      const Text(' and '),
-                      GestureDetector(
-                        onTap: () => context.push('/privacy'),
-                        child: const Text(
-                          'Privacy Policy',
-                          style: TextStyle(
-                            color: Colors.blue,
-                            decoration: TextDecoration.underline,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (!_agreedToTerms)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 4),
-                      child: Text(
-                        'You must agree to the terms',
-                        style: TextStyle(color: Colors.red, fontSize: 12),
                       ),
                     ),
-                ],
-              ),
+                    const Text(' and '),
+                    GestureDetector(
+                      onTap: () => context.push('/privacy'),
+                      child: const Text(
+                        'Privacy Policy',
+                        style: TextStyle(
+                          color: Colors.blue,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (!_agreedToTerms)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text(
+                      'You must agree to the terms',
+                      style: TextStyle(color: Colors.red, fontSize: 12),
+                    ),
+                  ),
+              ],
             ),
-          ],
+          ),
         ),
       ],
     );
@@ -1197,12 +1189,12 @@ class _SignupScreenState extends State<SignupScreen> {
             borderRadius: BorderRadius.circular(12),
           ),
           backgroundColor:
-              _isFormValid && !_isSubmitting
+              _isFormReady
                   ? Theme.of(context).primaryColor
-                  : Colors.grey,
+                  : Colors.grey.shade600,
           foregroundColor: Colors.white,
         ),
-        onPressed: _isFormValid && !_isSubmitting ? _signUp : null,
+        onPressed: _isSubmitting ? null : _signUp,
         child:
             _isSubmitting
                 ? const SizedBox(

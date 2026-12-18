@@ -1,19 +1,20 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../constants/app_constants.dart';
 
 class ValidationService {
   static String? validateEmail(String? email) {
-    if (email == null || email.isEmpty) {
+    final trimmed = email?.trim() ?? '';
+    if (trimmed.isEmpty) {
       return 'Email is required';
     }
 
     final emailRegex = RegExp(
-      r'^[a-zA-Z0-9.]+@[a-zA-Z0-9]+\.[a-zA-Z]+',
-      caseSensitive: false,
+      r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$",
     );
 
-    if (!emailRegex.hasMatch(email)) {
+    if (!emailRegex.hasMatch(trimmed)) {
       return 'Please enter a valid email address';
     }
 
@@ -41,7 +42,7 @@ class ValidationService {
       return 'Include at least one number';
     }
 
-    if (!password.contains(RegExp(r'[!@#$%^&*(),.?":{}|<>]'))) {
+    if (!password.contains(RegExp(r'''[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\\/~;'`]'''))) {
       return 'Include at least one special character';
     }
 
@@ -49,7 +50,7 @@ class ValidationService {
   }
 
   static String? validateRequiredField(String? value, String fieldName) {
-    if (value == null || value.isEmpty) {
+    if (value == null || value.trim().isEmpty) {
       return '$fieldName is required';
     }
     return null;
@@ -59,12 +60,13 @@ class ValidationService {
     final requiredError = validateRequiredField(value, fieldName);
     if (requiredError != null) return requiredError;
 
-    if (value!.length < 2) {
+    final trimmed = value!.trim();
+    if (trimmed.length < 2) {
       return '$fieldName must be at least 2 characters';
     }
 
-    if (!RegExp(r'^[a-zA-Z\s]+$').hasMatch(value)) {
-      return '$fieldName can only contain letters and spaces';
+    if (!RegExp(r"^[a-zA-ZÀ-ÿ\s\-']+$").hasMatch(trimmed)) {
+      return '$fieldName can only contain letters, spaces, hyphens, and apostrophes';
     }
 
     return null;
@@ -76,9 +78,11 @@ class ValidationService {
     }
 
     final now = DateTime.now();
-    final age = now.year - date.year;
+    if (date.isAfter(now)) {
+      return 'Date of birth cannot be in the future';
+    }
 
-    // Check if birthday has occurred this year
+    final age = now.year - date.year;
     final hasBirthdayOccurred =
         now.month > date.month ||
         (now.month == date.month && now.day >= date.day);
@@ -89,8 +93,8 @@ class ValidationService {
       return 'You must be at least ${AppConstants.minAgeYears} years old';
     }
 
-    if (date.isAfter(now)) {
-      return 'Date of birth cannot be in the future';
+    if (actualAge > 120) {
+      return 'Please enter a valid date of birth';
     }
 
     return null;
@@ -109,14 +113,12 @@ class ValidationService {
   }
 
   static String? validatePhoneNumber(String? phone) {
-    if (phone == null || phone.isEmpty) {
+    final trimmed = phone?.trim() ?? '';
+    if (trimmed.isEmpty) {
       return null; // Phone is optional
     }
 
-    // Remove all non-digit characters except +
-    final cleanedPhone = phone.replaceAll(RegExp(r'[^\d+]'), '');
-
-    // Basic phone validation - allows international formats
+    final cleanedPhone = trimmed.replaceAll(RegExp(r'[^\d+]'), '');
     final phoneRegex = RegExp(r'^\+?[0-9]{8,15}$');
 
     if (!phoneRegex.hasMatch(cleanedPhone)) {
@@ -127,39 +129,44 @@ class ValidationService {
   }
 
   static String? validateCountry(String? country) {
-    if (country == null || country.isEmpty) {
+    final trimmed = country?.trim() ?? '';
+    if (trimmed.isEmpty) {
       return 'Country is required';
     }
 
-    if (country.length < 2) {
+    if (trimmed.length < 2) {
       return 'Please enter a valid country name';
     }
 
-    if (!RegExp(r'^[a-zA-Z\s\-]+$').hasMatch(country)) {
-      return 'Country name can only contain letters, spaces, and hyphens';
+    if (!RegExp(r"^[a-zA-ZÀ-ÿ\s\-\.']+$").hasMatch(trimmed)) {
+      return 'Country name contains invalid characters';
     }
 
     return null;
   }
 
   static String? validateCity(String? city) {
-    if (city == null || city.isEmpty) {
+    final trimmed = city?.trim() ?? '';
+    if (trimmed.isEmpty) {
       return 'City is required';
     }
 
-    if (city.length < 2) {
+    if (trimmed.length < 2) {
       return 'Please enter a valid city name';
     }
 
-    if (!RegExp(r'^[a-zA-Z\s\-]+$').hasMatch(city)) {
-      return 'City name can only contain letters, spaces, and hyphens';
+    if (!RegExp(r"^[a-zA-ZÀ-ÿ\s\-\.']+$").hasMatch(trimmed)) {
+      return 'City name contains invalid characters';
     }
 
     return null;
   }
 
-  static String? validateProfileImage(File? image) {
-   if (image == null) {
+  static String? validateProfileImage(
+    File? image, {
+    Uint8List? imageBytes,
+  }) {
+    if (image == null && imageBytes == null) {
       return 'Profile image is required';
     }
     return null;
@@ -186,6 +193,7 @@ class ValidationService {
     required File? profileImage,
     required bool agreedToTerms,
     String? phoneNumber,
+    Uint8List? profileImageBytes,
   }) {
     return {
       'firstName': validateName(firstName, 'First Name'),
@@ -197,18 +205,19 @@ class ValidationService {
       'city': validateCity(city),
       'dateOfBirth': validateDateOfBirth(dateOfBirth),
       'hobbies': validateHobbies(hobbies),
-      'profileImage': validateProfileImage(profileImage),
+      'profileImage': validateProfileImage(
+        profileImage,
+        imageBytes: profileImageBytes,
+      ),
       'terms': validateTermsAgreement(agreedToTerms),
       'phoneNumber': validatePhoneNumber(phoneNumber),
     };
   }
 
-  // Check if form has any validation errors
   static bool isFormValid(Map<String, String?> validationResults) {
     return validationResults.values.every((error) => error == null);
   }
 
-  // Get first validation error message
   static String? getFirstValidationError(
     Map<String, String?> validationResults,
   ) {
@@ -220,7 +229,6 @@ class ValidationService {
     return null;
   }
 
-  // Get all validation errors as a list
   static List<String> getAllValidationErrors(
     Map<String, String?> validationResults,
   ) {

@@ -1,11 +1,10 @@
 // lib/screens/browser_screen.dart
-import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 // Ad unit IDs
 const String _bannerAdUnitId = 'ca-app-pub-1472609237394607/7118264698';
@@ -21,31 +20,80 @@ class BrowserScreen extends StatefulWidget {
 }
 
 class _BrowserScreenState extends State<BrowserScreen>
-    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
+    with AutomaticKeepAliveClientMixin {
   // WebView controller
   WebViewController? _controller;
 
-  // UI state
+  // Separate controllers/focus nodes to avoid duplicate FocusNode crashes
   final TextEditingController _urlController = TextEditingController();
   final FocusNode _urlFocusNode = FocusNode();
+  final TextEditingController _homeSearchController = TextEditingController();
+  final FocusNode _homeSearchFocusNode = FocusNode();
+
+  // Navigation & UI state
   bool _isLoading = false;
   double _progress = 0.0;
   String _currentUrl = '';
   String _currentTitle = '';
+  String? _webErrorMessage;
   bool _showHomepage = true;
   bool _showSearchSuggestions = false;
-  final List<String> _history = [];
-  int _navigationCount = 0;
+  bool _canGoBack = false;
+  bool _canGoForward = false;
+  String _searchQuery = '';
+
+  // History & Bookmarks
+  final List<Map<String, String>> _history = [];
+  final List<Map<String, String>> _bookmarks = [];
 
   // AdMob
   BannerAd? _bannerAd;
   InterstitialAd? _interstitialAd;
   bool _isBannerAdLoaded = false;
   bool _isInterstitialAdLoaded = false;
+  int _navigationCount = 0;
+  DateTime? _lastInterstitialShown;
 
-  // User agent
-  static const String _userAgent =
-      'Mozilla/5.0 (Linux; Android 10; ArinaCave Browser) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  // User agents
+  static const String _mobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  static const String _desktopUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+  // Common ad/tracker host fragments for lightweight ad blocking
+  static const List<String> _blockedAdHosts = [
+    'doubleclick.net',
+    'googlesyndication.com',
+    'adservice.google.',
+    'ads.yahoo.com',
+    'adnxs.com',
+    'taboola.com',
+    'outbrain.com',
+    'popads.net',
+    'propellerads.com',
+    'scorecardresearch.com',
+  ];
+
+  // Downloadable file extensions
+  static const List<String> _downloadExtensions = [
+    '.apk',
+    '.zip',
+    '.rar',
+    '.7z',
+    '.tar',
+    '.gz',
+    '.pdf',
+    '.doc',
+    '.docx',
+    '.xls',
+    '.xlsx',
+    '.ppt',
+    '.pptx',
+    '.mp3',
+    '.mp4',
+    '.exe',
+    '.dmg',
+  ];
 
   // Search engines
   static const Map<String, Map<String, dynamic>> _searchEngines = {
@@ -59,7 +107,7 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Bing',
       'url': 'https://www.bing.com/search?q=',
       'icon': Icons.explore,
-      'color': Colors.green,
+      'color': Colors.teal,
     },
     'duckduckgo': {
       'name': 'DuckDuckGo',
@@ -77,13 +125,12 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Wikipedia',
       'url': 'https://en.wikipedia.org/w/index.php?search=',
       'icon': Icons.menu_book,
-      'color': Colors.grey,
+      'color': Colors.blueGrey,
     },
   };
 
-  // Quick apps with categories
+  // Quick apps
   static const List<Map<String, dynamic>> _quickApps = [
-    // AI & Tools
     {
       'name': 'DeepSeek',
       'url': 'https://chat.deepseek.com',
@@ -108,12 +155,11 @@ class _BrowserScreenState extends State<BrowserScreen>
       'description': 'Search the web',
       'category': 'Search',
     },
-    // Social Media
     {
       'name': 'TikTok',
       'url': 'https://www.tiktok.com',
       'icon': Icons.music_note,
-      'color': Colors.black,
+      'color': Color(0xFF1E1E1E),
       'description': 'Short videos',
       'category': 'Social',
     },
@@ -126,10 +172,10 @@ class _BrowserScreenState extends State<BrowserScreen>
       'category': 'Social',
     },
     {
-      'name': 'Twitter/X',
-      'url': 'https://twitter.com',
+      'name': 'X / Twitter',
+      'url': 'https://x.com',
       'icon': Icons.chat,
-      'color': Colors.blue,
+      'color': Colors.lightBlue,
       'description': 'Social media',
       'category': 'Social',
     },
@@ -137,7 +183,7 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Reddit',
       'url': 'https://www.reddit.com',
       'icon': Icons.forum,
-      'color': Colors.orange,
+      'color': Colors.deepOrange,
       'description': 'Online community',
       'category': 'Social',
     },
@@ -145,7 +191,7 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Facebook',
       'url': 'https://www.facebook.com',
       'icon': Icons.people,
-      'color': Colors.blue,
+      'color': Colors.indigo,
       'description': 'Social network',
       'category': 'Social',
     },
@@ -165,7 +211,6 @@ class _BrowserScreenState extends State<BrowserScreen>
       'description': 'Secure messaging',
       'category': 'Social',
     },
-    // Entertainment
     {
       'name': 'YouTube',
       'url': 'https://www.youtube.com',
@@ -178,41 +223,39 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Netflix',
       'url': 'https://www.netflix.com',
       'icon': Icons.movie,
-      'color': Colors.red,
+      'color': Colors.redAccent,
       'description': 'Stream movies',
       'category': 'Entertainment',
     },
     {
       'name': 'Spotify',
       'url': 'https://open.spotify.com',
-      'icon': Icons.music_note,
+      'icon': Icons.headphones,
       'color': Colors.green,
       'description': 'Music streaming',
       'category': 'Entertainment',
     },
-    // Development
     {
       'name': 'GitHub',
-      'url': 'https://www.github.com',
+      'url': 'https://github.com',
       'icon': Icons.code,
-      'color': Colors.black,
+      'color': Color(0xFF24292E),
       'description': 'Code repository',
       'category': 'Development',
     },
     {
       'name': 'Stack Overflow',
       'url': 'https://stackoverflow.com',
-      'icon': Icons.help,
+      'icon': Icons.help_outline,
       'color': Colors.orange,
       'description': 'Programming Q&A',
       'category': 'Development',
     },
-    // Reference
     {
       'name': 'Wikipedia',
       'url': 'https://www.wikipedia.org',
       'icon': Icons.menu_book,
-      'color': Colors.grey,
+      'color': Colors.blueGrey,
       'description': 'Free encyclopedia',
       'category': 'Reference',
     },
@@ -220,7 +263,7 @@ class _BrowserScreenState extends State<BrowserScreen>
       'name': 'Medium',
       'url': 'https://medium.com',
       'icon': Icons.article,
-      'color': Colors.black,
+      'color': Color(0xFF292929),
       'description': 'Read articles',
       'category': 'Reading',
     },
@@ -232,16 +275,14 @@ class _BrowserScreenState extends State<BrowserScreen>
       'description': 'Q&A community',
       'category': 'Reference',
     },
-    // Shopping
     {
       'name': 'Amazon',
       'url': 'https://www.amazon.com',
       'icon': Icons.shopping_cart,
-      'color': Colors.orange,
+      'color': Colors.amber,
       'description': 'Online shopping',
       'category': 'Shopping',
     },
-    // News
     {
       'name': 'BBC News',
       'url': 'https://www.bbc.com/news',
@@ -253,8 +294,8 @@ class _BrowserScreenState extends State<BrowserScreen>
     {
       'name': 'CNN',
       'url': 'https://www.cnn.com',
-      'icon': Icons.newspaper,
-      'color': Colors.red,
+      'icon': Icons.public,
+      'color': Colors.redAccent,
       'description': 'Latest news',
       'category': 'News',
     },
@@ -276,130 +317,243 @@ class _BrowserScreenState extends State<BrowserScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+
+    if (widget.initialUrl != null && widget.initialUrl!.trim().isNotEmpty) {
+      _showHomepage = false;
+    }
+
+    _urlFocusNode.addListener(_handleUrlFocusChange);
+    _homeSearchFocusNode.addListener(_handleHomeFocusChange);
+
     _initializeWebView();
     _initializeAds();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _maybeShowInterstitialAd();
+  void _handleUrlFocusChange() {
+    if (!mounted) return;
+    if (_urlFocusNode.hasFocus) {
+      _urlController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _urlController.text.length,
+      );
+      setState(() {
+        _showSearchSuggestions = true;
+        _searchQuery = '';
+      });
+    }
+  }
+
+  void _handleHomeFocusChange() {
+    if (!mounted) return;
+    if (_homeSearchFocusNode.hasFocus) {
+      setState(() {
+        _showSearchSuggestions = true;
+        _searchQuery = _homeSearchController.text;
+      });
     }
   }
 
   Future<void> _initializeWebView() async {
-    _controller =
-        WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(Colors.transparent)
-          ..setUserAgent(
-            _desktopMode
-                ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                : _userAgent,
-          )
-          ..setNavigationDelegate(
-            NavigationDelegate(
-              onProgress: (progress) {
-                if (mounted) {
-                  setState(() {
-                    _progress = progress / 100;
-                    _isLoading = progress < 100;
-                  });
-                }
-              },
-              onPageStarted: (url) {
-                if (mounted) {
-                  setState(() {
-                    _currentUrl = url;
-                    _isLoading = true;
-                    _showHomepage = false;
-                    _urlController.text = url;
-                    _showSearchSuggestions = false;
-                  });
-                }
-                _navigationCount++;
-                _maybeShowInterstitialAd();
+    if (kIsWeb) return;
 
-                if (_history.isEmpty || _history.last != url) {
-                  _history.add(url);
-                }
-              },
-              onPageFinished: (url) async {
-                final title = await _controller!.getTitle();
-                if (mounted) {
-                  setState(() {
-                    _currentUrl = url;
-                    _isLoading = false;
-                    _currentTitle = title ?? 'ArinaCave Browser';
-                    _urlController.text = url;
-                  });
-                }
-              },
-              onUrlChange: (change) {
-                if (mounted) {
-                  setState(() {
-                    _currentUrl = change.url ?? '';
-                    _urlController.text = _currentUrl;
-                  });
-                }
-              },
-              onNavigationRequest: (request) {
-                if (request.url.startsWith('mailto:') ||
-                    request.url.startsWith('tel:') ||
-                    request.url.startsWith('sms:')) {
-                  _launchExternalUrl(request.url);
-                  return NavigationDecision.prevent;
-                }
-
-                if (request.url.contains('/download/') ||
-                    request.url.endsWith('.apk') ||
-                    request.url.endsWith('.zip') ||
-                    request.url.endsWith('.pdf') ||
-                    request.url.endsWith('.doc') ||
-                    request.url.endsWith('.docx')) {
-                  _showDownloadDialog(request.url);
-                  return NavigationDecision.prevent;
-                }
-
-                return NavigationDecision.navigate;
-              },
-            ),
-          )
-          ..addJavaScriptChannel(
-            'ArinaCave',
-            onMessageReceived: (JavaScriptMessage message) {
-              if (kDebugMode) {
-                print('JavaScript: ${message.message}');
+    final controller = WebViewController()
+      ..setJavaScriptMode(
+        _javascriptEnabled
+            ? JavaScriptMode.unrestricted
+            : JavaScriptMode.disabled,
+      )
+      // White canvas prevents invisible black text on pages without CSS backgrounds
+      ..setBackgroundColor(Colors.white)
+      ..setUserAgent(_desktopMode ? _desktopUserAgent : _mobileUserAgent)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onProgress: (progress) {
+            if (!mounted) return;
+            setState(() {
+              _progress = progress / 100.0;
+              _isLoading = progress < 100;
+            });
+          },
+          onPageStarted: (url) {
+            if (!mounted) return;
+            setState(() {
+              _currentUrl = url;
+              _isLoading = true;
+              _webErrorMessage = null;
+              _showHomepage = false;
+              _showSearchSuggestions = false;
+              if (!_urlFocusNode.hasFocus) {
+                _urlController.text = url;
               }
-            },
-          );
+            });
 
-    if (widget.initialUrl != null && widget.initialUrl!.isNotEmpty) {
+            _navigationCount++;
+            _maybeShowInterstitialAd();
+            _recordHistory(url, _currentTitle);
+            _updateNavigationState();
+          },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            String title = '';
+            try {
+              title = (await _controller?.getTitle()) ?? '';
+            } catch (_) {}
+
+            if (_enableAdBlock && _javascriptEnabled) {
+              _injectAdBlockCss();
+            }
+
+            if (!mounted) return;
+            setState(() {
+              _currentUrl = url;
+              _isLoading = false;
+              _progress = 1.0;
+              _currentTitle = title.isNotEmpty ? title : url;
+              if (!_urlFocusNode.hasFocus) {
+                _urlController.text = url;
+              }
+            });
+
+            _recordHistory(url, _currentTitle);
+            _updateNavigationState();
+          },
+          onUrlChange: (change) {
+            if (!mounted || change.url == null) return;
+            setState(() {
+              _currentUrl = change.url!;
+              if (!_urlFocusNode.hasFocus) {
+                _urlController.text = _currentUrl;
+              }
+            });
+            _updateNavigationState();
+          },
+          onWebResourceError: (error) {
+            if (!mounted) return;
+            if (error.isForMainFrame ?? true) {
+              setState(() {
+                _isLoading = false;
+                _webErrorMessage = error.description.isNotEmpty
+                    ? error.description
+                    : 'Unable to load this page.';
+              });
+            }
+          },
+          onNavigationRequest: (request) {
+            final url = request.url;
+            final lower = url.toLowerCase();
+
+            // External schemes
+            if (lower.startsWith('mailto:') ||
+                lower.startsWith('tel:') ||
+                lower.startsWith('sms:') ||
+                lower.startsWith('geo:') ||
+                lower.startsWith('whatsapp:') ||
+                lower.startsWith('tg:') ||
+                lower.startsWith('intent:')) {
+              _launchExternalUrl(url);
+              return NavigationDecision.prevent;
+            }
+
+            // Lightweight Ad Block
+            if (_enableAdBlock && _isBlockedAdUrl(lower)) {
+              return NavigationDecision.prevent;
+            }
+
+            // File downloads by extension
+            final uri = Uri.tryParse(lower);
+            final path = uri?.path ?? lower;
+            if (_downloadExtensions.any(path.endsWith)) {
+              _showDownloadDialog(url);
+              return NavigationDecision.prevent;
+            }
+
+            return NavigationDecision.navigate;
+          },
+        ),
+      );
+
+    _controller = controller;
+    if (mounted) setState(() {});
+
+    if (widget.initialUrl != null && widget.initialUrl!.trim().isNotEmpty) {
       await _loadUrl(widget.initialUrl!);
     }
   }
 
-  void _initializeAds() {
-    if (_showAds) {
-      _loadBannerAd();
-      _loadInterstitialAd();
+  bool _isBlockedAdUrl(String lowerUrl) {
+    for (final host in _blockedAdHosts) {
+      if (lowerUrl.contains(host)) return true;
+    }
+    return false;
+  }
+
+  Future<void> _injectAdBlockCss() async {
+    try {
+      await _controller?.runJavaScript('''
+        (function() {
+          var style = document.createElement('style');
+          style.innerHTML = 'ins.adsbygoogle, [id*="google_ads"], [class*="ad-banner"], [class*="ad-container"] { display: none !important; }';
+          document.head && document.head.appendChild(style);
+        })();
+      ''');
+    } catch (_) {}
+  }
+
+  Future<void> _updateNavigationState() async {
+    if (_controller == null || !mounted) return;
+    try {
+      final back = await _controller!.canGoBack();
+      final forward = await _controller!.canGoForward();
+      if (!mounted) return;
+      setState(() {
+        _canGoBack = back;
+        _canGoForward = forward;
+      });
+    } catch (_) {}
+  }
+
+  void _recordHistory(String url, String title) {
+    if (url.isEmpty || url == 'about:blank') return;
+    final cleanTitle = title.isNotEmpty ? title : url;
+    final existingIdx = _history.indexWhere((e) => e['url'] == url);
+    if (existingIdx != -1) {
+      _history.removeAt(existingIdx);
+    }
+    _history.add({'url': url, 'title': cleanTitle});
+    if (_history.length > 50) {
+      _history.removeAt(0);
     }
   }
 
+  void _initializeAds() {
+    if (kIsWeb || !_showAds) return;
+    _loadBannerAd();
+    _loadInterstitialAd();
+  }
+
   void _loadBannerAd() {
+    if (kIsWeb || !_showAds) return;
+    _bannerAd?.dispose();
     _bannerAd = BannerAd(
       adUnitId: _bannerAdUnitId,
       request: const AdRequest(),
       size: AdSize.banner,
       listener: BannerAdListener(
         onAdLoaded: (ad) {
-          if (mounted) {
-            setState(() => _isBannerAdLoaded = true);
+          if (!mounted || !_showAds) {
+            ad.dispose();
+            return;
           }
+          setState(() => _isBannerAdLoaded = true);
         },
         onAdFailedToLoad: (ad, error) {
           ad.dispose();
+          if (mounted) {
+            setState(() {
+              _bannerAd = null;
+              _isBannerAdLoaded = false;
+            });
+          }
         },
       ),
     );
@@ -407,116 +561,251 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   void _loadInterstitialAd() {
+    if (kIsWeb || !_showAds) return;
     InterstitialAd.load(
       adUnitId: _interstitialAdUnitId,
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {
+          if (!mounted || !_showAds) {
+            ad.dispose();
+            return;
+          }
+          ad.fullScreenContentCallback = FullScreenContentCallback(
+            onAdDismissedFullScreenContent: (shownAd) {
+              shownAd.dispose();
+              _interstitialAd = null;
+              _isInterstitialAdLoaded = false;
+              _loadInterstitialAd();
+            },
+            onAdFailedToShowFullScreenContent: (shownAd, error) {
+              shownAd.dispose();
+              _interstitialAd = null;
+              _isInterstitialAdLoaded = false;
+              _loadInterstitialAd();
+            },
+          );
           _interstitialAd = ad;
           _isInterstitialAdLoaded = true;
         },
-        onAdFailedToLoad: (error) {},
+        onAdFailedToLoad: (error) {
+          _interstitialAd = null;
+          _isInterstitialAdLoaded = false;
+        },
       ),
     );
   }
 
   void _maybeShowInterstitialAd() {
-    if (_showAds &&
-        _isInterstitialAdLoaded &&
-        _navigationCount % _adFrequency == 0 &&
-        _navigationCount > 0) {
-      _interstitialAd?.show();
-      _loadInterstitialAd();
+    if (kIsWeb ||
+        !_showAds ||
+        !_isInterstitialAdLoaded ||
+        _interstitialAd == null ||
+        _navigationCount <= 0 ||
+        _navigationCount % _adFrequency != 0) {
+      return;
     }
+
+    // Respect minimum 45s cooldown between interstitials for better UX & policy compliance
+    final now = DateTime.now();
+    if (_lastInterstitialShown != null &&
+        now.difference(_lastInterstitialShown!).inSeconds < 45) {
+      return;
+    }
+
+    _lastInterstitialShown = now;
+    _isInterstitialAdLoaded = false;
+    _interstitialAd?.show();
+  }
+
+  void _disposeAds() {
+    _bannerAd?.dispose();
+    _bannerAd = null;
+    _isBannerAdLoaded = false;
+
+    _interstitialAd?.dispose();
+    _interstitialAd = null;
+    _isInterstitialAdLoaded = false;
+  }
+
+  String _resolveUrl(String input) {
+    final trimmed = input.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    final looksLikeDomain =
+        !trimmed.contains(' ') &&
+        trimmed.contains('.') &&
+        !trimmed.startsWith('.') &&
+        !trimmed.endsWith('.');
+    if (looksLikeDomain) {
+      return 'https://$trimmed';
+    }
+    final engine = _searchEngines[_defaultSearchEngine]!;
+    return '${engine['url']}${Uri.encodeComponent(trimmed)}';
   }
 
   Future<void> _loadUrl(String input) async {
-    if (input.isEmpty) return;
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return;
 
-    String finalUrl = input.trim();
+    FocusManager.instance.primaryFocus?.unfocus();
 
-    if (!finalUrl.contains('.') || finalUrl.contains(' ')) {
-      final engine = _searchEngines[_defaultSearchEngine]!;
-      finalUrl = '${engine['url']}${Uri.encodeComponent(finalUrl)}';
-    } else if (!finalUrl.startsWith('http://') &&
-        !finalUrl.startsWith('https://')) {
-      finalUrl = 'https://$finalUrl';
+    final finalUrl = _resolveUrl(trimmed);
+    final uri = Uri.tryParse(finalUrl);
+    if (uri == null) {
+      _showSnack('Invalid URL or search query', isError: true);
+      return;
+    }
+
+    if (_controller == null) {
+      _showSnack('WebView is unavailable on this platform', isError: true);
+      return;
     }
 
     try {
-      await _controller!.loadRequest(Uri.parse(finalUrl));
-      if (mounted) {
-        setState(() {
-          _showSearchSuggestions = false;
-          _showHomepage = false;
-        });
-      }
+      setState(() {
+        _showSearchSuggestions = false;
+        _showHomepage = false;
+        _webErrorMessage = null;
+        _isLoading = true;
+        _progress = 0.1;
+        _currentUrl = finalUrl;
+        _urlController.text = finalUrl;
+      });
+      await _controller!.loadRequest(uri);
       HapticFeedback.lightImpact();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading URL: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        setState(() => _isLoading = false);
+        _showSnack('Error loading page: $e', isError: true);
       }
+    }
+  }
+
+  void _goHome() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _showHomepage = true;
+      _showSearchSuggestions = false;
+      _webErrorMessage = null;
+      _isLoading = false;
+      _homeSearchController.clear();
+      _searchQuery = '';
+    });
+    HapticFeedback.lightImpact();
+  }
+
+  Future<void> _stopLoading() async {
+    try {
+      await _controller?.runJavaScript('window.stop();');
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _isLoading = false);
     }
   }
 
   Future<void> _launchExternalUrl(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
     try {
-      if (await canLaunchUrl(Uri.parse(url))) {
-        await launchUrl(Uri.parse(url));
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        _showSnack('No app found to open this link', isError: true);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error launching URL: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        _showSnack('Could not open link: $e', isError: true);
       }
     }
   }
 
+  bool get _isCurrentPageBookmarked {
+    if (_currentUrl.isEmpty) return false;
+    return _bookmarks.any((b) => b['url'] == _currentUrl);
+  }
+
+  void _toggleBookmark() {
+    if (_showHomepage || _currentUrl.isEmpty) {
+      _showSnack('Open a webpage to bookmark it');
+      return;
+    }
+    setState(() {
+      if (_isCurrentPageBookmarked) {
+        _bookmarks.removeWhere((b) => b['url'] == _currentUrl);
+        _showSnack('Bookmark removed');
+      } else {
+        _bookmarks.add({
+          'title': _currentTitle.isNotEmpty ? _currentTitle : _currentUrl,
+          'url': _currentUrl,
+        });
+        _showSnack('Bookmark saved', isSuccess: true);
+      }
+    });
+    HapticFeedback.lightImpact();
+  }
+
+  void _showSnack(
+    String message, {
+    bool isError = false,
+    bool isSuccess = false,
+  }) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError
+            ? Colors.red.shade700
+            : (isSuccess ? Colors.green.shade700 : null),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   void _showDownloadDialog(String url) {
+    final fileName = Uri.tryParse(url)?.pathSegments.lastOrNull ?? 'file';
     showDialog(
       context: context,
-      builder:
-          (context) => AlertDialog(
-            backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
-            title: Text(
-              'Download File',
-              style: TextStyle(color: _darkMode ? Colors.white : Colors.black),
-            ),
-            content: Text(
-              'Download file from $url?',
-              style: TextStyle(color: _darkMode ? Colors.white : Colors.black),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _launchExternalUrl(url);
-                },
-                child: const Text(
-                  'Download',
-                  style: TextStyle(color: Colors.blue),
-                ),
-              ),
-            ],
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
+        title: Text(
+          'Download File',
+          style: TextStyle(color: _darkMode ? Colors.white : Colors.black),
+        ),
+        content: Text(
+          'Open external downloader for "$fileName"?',
+          style: TextStyle(
+            color: _darkMode ? Colors.grey[300] : Colors.grey[800],
           ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Cancel',
+              style: TextStyle(
+                color: _darkMode ? Colors.grey[300] : Colors.grey[700],
+              ),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchExternalUrl(url);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
+            child: const Text(
+              'Download',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -528,66 +817,123 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   List<Map<String, dynamic>> get _filteredApps {
-    if (_selectedCategory == 'All') {
-      return _quickApps;
-    }
+    if (_selectedCategory == 'All') return _quickApps;
     return _quickApps
         .where((app) => app['category'] == _selectedCategory)
         .toList();
   }
 
-  int _getGridColumns() {
+  int _getGridColumns(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
-    if (width < 400) return 3;
+    if (width < 380) return 3;
     if (width < 600) return 4;
     if (width < 900) return 5;
     if (width < 1200) return 6;
     return 8;
   }
 
+  Color get _bgColor =>
+      _darkMode ? const Color(0xFF0F1117) : const Color(0xFFF5F7FB);
+  Color get _surfaceColor =>
+      _darkMode ? const Color(0xFF1A1D26) : Colors.white;
+  Color get _textColor => _darkMode ? Colors.white : const Color(0xFF111827);
+  Color get _subTextColor =>
+      _darkMode ? Colors.grey.shade400 : Colors.grey.shade600;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+
+    return PopScope(
+      canPop: _showHomepage && !_showSearchSuggestions,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+
+        if (_showSearchSuggestions) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          setState(() => _showSearchSuggestions = false);
+          return;
+        }
+
+        if (!_showHomepage) {
+          if (_controller != null && await _controller!.canGoBack()) {
+            await _controller!.goBack();
+          } else {
+            _goHome();
+          }
+        }
+      },
+      child: Scaffold(
+        backgroundColor: _bgColor,
+        body: SafeArea(
+          child: Column(
+            children: [
+              if (!_showHomepage) _buildUrlBar(),
+
+              if (!_showHomepage && _isLoading)
+                LinearProgressIndicator(
+                  value: _progress > 0 ? _progress : null,
+                  backgroundColor:
+                      _darkMode ? Colors.grey[900] : Colors.grey[200],
+                  color: Colors.blue,
+                  minHeight: 2.5,
+                ),
+
+              Expanded(
+                child: Stack(
+                  children: [
+                    if (_showHomepage)
+                      _buildHomepage()
+                    else if (_controller != null)
+                      WebViewWidget(controller: _controller!)
+                    else
+                      const Center(child: CircularProgressIndicator()),
+
+                    if (!_showHomepage && _webErrorMessage != null)
+                      _buildWebErrorOverlay(),
+
+                    if (_showSearchSuggestions) _buildSuggestionsOverlay(),
+                  ],
+                ),
+              ),
+
+              _buildBannerAd(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHomepage() {
-    return Container(
-      color: _darkMode ? Colors.black : Colors.grey[50],
+    return GestureDetector(
+      onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
         slivers: [
-          // Header
           SliverToBoxAdapter(child: _buildHeader()),
-
-          // Search Bar
           SliverToBoxAdapter(child: _buildHomeSearchBar()),
-
-          // Search Suggestions
-          if (_showSearchSuggestions)
-            SliverToBoxAdapter(child: _buildSearchSuggestions()),
-
-          // Categories
           SliverToBoxAdapter(child: _buildCategoryFilter()),
-
-          // Quick Apps Grid
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
             sliver: SliverGrid(
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: _getGridColumns(),
+                crossAxisCount: _getGridColumns(context),
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 12,
-                childAspectRatio: 0.85,
+                childAspectRatio: 0.86,
               ),
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final app = _filteredApps[index];
-                return _buildAppCard(app);
-              }, childCount: _filteredApps.length),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => _buildAppCard(_filteredApps[index]),
+                childCount: _filteredApps.length,
+              ),
             ),
           ),
-
-          // Recent History
           if (_history.isNotEmpty)
             SliverToBoxAdapter(child: _buildRecentHistory()),
-
-          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
       ),
     );
@@ -595,47 +941,100 @@ class _BrowserScreenState extends State<BrowserScreen>
 
   Widget _buildHeader() {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 20),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 26),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors:
-              _darkMode
-                  ? [Colors.deepPurple[900]!, Colors.blue[900]!]
-                  : [Colors.deepPurple[100]!, Colors.blue[100]!],
+          colors: _darkMode
+              ? [const Color(0xFF1F1646), const Color(0xFF0E2A5C)]
+              : [const Color(0xFFE8E2FF), const Color(0xFFD6E6FF)],
         ),
       ),
       child: Column(
         children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.shield_outlined,
+                    size: 16,
+                    color: _darkMode ? Colors.white70 : Colors.deepPurple[700],
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _enableAdBlock ? 'AdBlock On' : 'Standard Mode',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color:
+                          _darkMode ? Colors.white70 : Colors.deepPurple[700],
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Bookmarks',
+                    icon: Icon(
+                      Icons.bookmarks_outlined,
+                      color: _darkMode ? Colors.white : Colors.deepPurple[800],
+                    ),
+                    onPressed: _showBookmarks,
+                  ),
+                  IconButton(
+                    tooltip: 'Toggle Theme',
+                    icon: Icon(
+                      _darkMode ? Icons.light_mode : Icons.dark_mode,
+                      color: _darkMode ? Colors.white : Colors.deepPurple[800],
+                    ),
+                    onPressed: () => setState(() => _darkMode = !_darkMode),
+                  ),
+                  IconButton(
+                    tooltip: 'Menu',
+                    icon: Icon(
+                      Icons.menu_rounded,
+                      color: _darkMode ? Colors.white : Colors.deepPurple[800],
+                    ),
+                    onPressed: _showMainMenu,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(),
+              color: Colors.white.withValues(alpha: _darkMode ? 0.14 : 0.75),
               shape: BoxShape.circle,
             ),
             child: Icon(
               Icons.public,
-              size: 50,
+              size: 42,
               color: _darkMode ? Colors.white : Colors.deepPurple[800],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Text(
             'ArinaCave Browser',
             style: TextStyle(
-              color: _darkMode ? Colors.white : Colors.deepPurple[800],
-              fontSize: 28,
+              color: _darkMode ? Colors.white : Colors.deepPurple[900],
+              fontSize: 24,
               fontWeight: FontWeight.bold,
+              letterSpacing: 0.3,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           Text(
             'Fast • Secure • Private',
             style: TextStyle(
               color: _darkMode ? Colors.white70 : Colors.deepPurple[700],
-              fontSize: 14,
-              letterSpacing: 2,
+              fontSize: 12,
+              letterSpacing: 1.8,
             ),
           ),
         ],
@@ -644,121 +1043,121 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   Widget _buildHomeSearchBar() {
+    final engine = _searchEngines[_defaultSearchEngine]!;
     return Container(
-      padding: const EdgeInsets.all(16),
-      color: _darkMode ? Colors.grey[900] : Colors.white,
-      child: Row(
-        children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: _darkMode ? Colors.grey[800] : Colors.grey[200],
-                borderRadius: BorderRadius.circular(30),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+      color: _bgColor,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _surfaceColor,
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(
+            color: _darkMode
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.06),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: _darkMode ? 0.3 : 0.06),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: TextField(
+          controller: _homeSearchController,
+          focusNode: _homeSearchFocusNode,
+          style: TextStyle(color: _textColor, fontSize: 15),
+          textInputAction: TextInputAction.search,
+          onChanged: (val) => setState(() => _searchQuery = val),
+          onSubmitted: _loadUrl,
+          decoration: InputDecoration(
+            border: InputBorder.none,
+            hintText: 'Search ${engine['name']} or enter URL',
+            hintStyle: TextStyle(color: _subTextColor, fontSize: 15),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 15,
+            ),
+            prefixIcon: PopupMenuButton<String>(
+              tooltip: 'Switch search engine',
+              icon: Icon(
+                engine['icon'] as IconData,
+                color: engine['color'] as Color,
               ),
-              child: TextField(
-                controller: _urlController,
-                focusNode: _urlFocusNode,
-                style: TextStyle(
-                  color: _darkMode ? Colors.white : Colors.black,
-                  fontSize: 16,
-                ),
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  hintText: 'Search or enter URL',
-                  hintStyle: TextStyle(
-                    color: _darkMode ? Colors.grey[400] : Colors.grey[600],
-                    fontSize: 16,
+              color: _surfaceColor,
+              onSelected: (value) =>
+                  setState(() => _defaultSearchEngine = value),
+              itemBuilder: (context) => _searchEngines.entries.map((entry) {
+                return PopupMenuItem(
+                  value: entry.key,
+                  child: Row(
+                    children: [
+                      Icon(
+                        entry.value['icon'] as IconData,
+                        color: entry.value['color'] as Color,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        entry.value['name'] as String,
+                        style: TextStyle(color: _textColor),
+                      ),
+                    ],
                   ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  prefixIcon: Icon(
-                    Icons.search,
-                    color: _darkMode ? Colors.grey[400] : Colors.grey[600],
-                  ),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      Icons.mic,
-                      color: _darkMode ? Colors.grey[400] : Colors.grey[600],
-                    ),
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Voice search coming soon!'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                onSubmitted: _loadUrl,
-                onTap: () {
-                  setState(() => _showSearchSuggestions = true);
-                },
-              ),
+                );
+              }).toList(),
+            ),
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.arrow_forward_rounded, color: Colors.blue),
+              onPressed: () => _loadUrl(_homeSearchController.text),
             ),
           ),
-          const SizedBox(width: 10),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.blue,
-              borderRadius: BorderRadius.circular(30),
-            ),
-            child: IconButton(
-              icon: const Icon(Icons.menu, color: Colors.white),
-              onPressed: _showMainMenu,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildCategoryFilter() {
     final categories = ['All', ..._categories];
-    return Container(
-      height: 60,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      color: _darkMode ? Colors.grey[900] : Colors.white,
+    return SizedBox(
+      height: 50,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         itemCount: categories.length,
         itemBuilder: (context, index) {
           final category = categories[index];
           final isSelected = _selectedCategory == category;
           return Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: FilterChip(
+            child: ChoiceChip(
               label: Text(
                 category,
                 style: TextStyle(
-                  color:
-                      isSelected
-                          ? Colors.white
-                          : (_darkMode ? Colors.white70 : Colors.grey[700]),
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  color: isSelected ? Colors.white : _subTextColor,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                   fontSize: 13,
                 ),
               ),
               selected: isSelected,
+              showCheckmark: false,
               onSelected: (_) {
                 setState(() => _selectedCategory = category);
-                HapticFeedback.lightImpact();
+                HapticFeedback.selectionClick();
               },
-              backgroundColor: _darkMode ? Colors.grey[800] : Colors.grey[200],
+              backgroundColor: _surfaceColor,
               selectedColor: Colors.blue,
-              checkmarkColor: Colors.white,
+              side: BorderSide(
+                color: isSelected
+                    ? Colors.blue
+                    : (_darkMode
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : Colors.black.withValues(alpha: 0.08)),
+              ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             ),
           );
         },
@@ -767,198 +1166,86 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   Widget _buildAppCard(Map<String, dynamic> app) {
-    return GestureDetector(
-      onTap: () => _loadUrl(app['url']),
-      onLongPress: () {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('${app['name']}: ${app['description']}'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      },
-      child: Container(
-        decoration: BoxDecoration(
-          color: _darkMode ? Colors.grey[850] : Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withAlpha((_darkMode ? 0.3 : 0.08) as int),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    (app['color'] as Color).withValues(),
-                    app['color'] as Color,
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                app['icon'] as IconData,
-                color: Colors.white,
-                size: 30,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              app['name'] as String,
-              style: TextStyle(
-                color: _darkMode ? Colors.white : Colors.black,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            Text(
-              app['category'] as String,
-              style: TextStyle(
-                color: _darkMode ? Colors.grey[500] : Colors.grey[500],
-                fontSize: 10,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSearchSuggestions() {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: _darkMode ? Colors.grey[850]! : Colors.white,
+    final color = app['color'] as Color;
+    return Material(
+      color: _surfaceColor,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Search engine selector
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: _darkMode ? Colors.grey[700]! : Colors.grey[200]!,
-                ),
+        onTap: () => _loadUrl(app['url'] as String),
+        onLongPress: () =>
+            _showSnack('${app['name']}: ${app['description']}'),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _darkMode
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : Colors.black.withValues(alpha: 0.05),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: _darkMode ? 0.25 : 0.04),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
               ),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.search, size: 20, color: Colors.grey),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Search with ${_searchEngines[_defaultSearchEngine]!['name']}',
-                    style: TextStyle(
-                      color: _darkMode ? Colors.white : Colors.black,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  icon: Icon(
-                    Icons.arrow_drop_down,
-                    color: _darkMode ? Colors.white : Colors.black,
-                  ),
-                  onSelected: (value) {
-                    setState(() => _defaultSearchEngine = value);
-                  },
-                  itemBuilder: (context) {
-                    return _searchEngines.entries.map((entry) {
-                      return PopupMenuItem(
-                        value: entry.key,
-                        child: Row(
-                          children: [
-                            Icon(
-                              entry.value['icon'] as IconData,
-                              color: entry.value['color'] as Color,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(entry.value['name'] as String),
-                          ],
-                        ),
-                      );
-                    }).toList();
-                  },
-                ),
-              ],
-            ),
+            ],
           ),
-
-          // Suggestions
-          ..._quickApps.take(6).map((app) {
-            return ListTile(
-              leading: Container(
-                width: 36,
-                height: 36,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
                 decoration: BoxDecoration(
-                  color: app['color'] as Color,
-                  borderRadius: BorderRadius.circular(8),
+                  gradient: LinearGradient(
+                    colors: [color.withValues(alpha: 0.78), color],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Icon(
                   app['icon'] as IconData,
                   color: Colors.white,
-                  size: 18,
+                  size: 26,
                 ),
               ),
-              title: Text(
+              const SizedBox(height: 8),
+              Text(
                 app['name'] as String,
                 style: TextStyle(
-                  color: _darkMode ? Colors.white : Colors.black,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              subtitle: Text(
-                app['description'] as String,
-                style: TextStyle(
-                  color: _darkMode ? Colors.grey[400] : Colors.grey[600],
+                  color: _textColor,
                   fontSize: 12,
+                  fontWeight: FontWeight.w600,
                 ),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              trailing: Icon(
-                Icons.arrow_forward_ios,
-                size: 14,
-                color: _darkMode ? Colors.grey[400] : Colors.grey[600],
+              const SizedBox(height: 2),
+              Text(
+                app['category'] as String,
+                style: TextStyle(
+                  color: _subTextColor,
+                  fontSize: 10,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              onTap: () {
-                _loadUrl(app['url'] as String);
-                setState(() => _showSearchSuggestions = false);
-              },
-            );
-          }),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildRecentHistory() {
+    final recent = _history.reversed.take(10).toList();
     return Container(
+      margin: const EdgeInsets.only(top: 4),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      color: _darkMode ? Colors.grey[900] : Colors.white,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -966,67 +1253,75 @@ class _BrowserScreenState extends State<BrowserScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '📜 Recent History',
+                'Recent History',
                 style: TextStyle(
-                  color: _darkMode ? Colors.white : Colors.black,
-                  fontSize: 18,
+                  color: _textColor,
+                  fontSize: 16,
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              IconButton(
-                icon: Icon(
-                  Icons.clear_all,
-                  color: _darkMode ? Colors.white70 : Colors.grey[700],
-                  size: 20,
-                ),
+              TextButton.icon(
                 onPressed: () {
                   setState(() => _history.clear());
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('History cleared'),
-                      backgroundColor: Colors.green,
-                    ),
-                  );
+                  _showSnack('History cleared', isSuccess: true);
                 },
+                icon: Icon(Icons.clear_all, size: 18, color: _subTextColor),
+                label: Text('Clear', style: TextStyle(color: _subTextColor)),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           SizedBox(
-            height: 80,
+            height: 76,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
-              itemCount: _history.take(10).length,
+              itemCount: recent.length,
               itemBuilder: (context, index) {
-                final url = _history.reversed.toList()[index];
+                final item = recent[index];
+                final title = item['title'] ?? item['url'] ?? '';
+                final url = item['url'] ?? '';
                 return GestureDetector(
                   onTap: () => _loadUrl(url),
                   child: Container(
-                    width: 180,
+                    width: 175,
                     margin: const EdgeInsets.only(right: 10),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: _darkMode ? Colors.grey[800] : Colors.grey[200],
-                      borderRadius: BorderRadius.circular(10),
+                      color: _surfaceColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _darkMode
+                            ? Colors.white.withValues(alpha: 0.06)
+                            : Colors.black.withValues(alpha: 0.06),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(
-                          Icons.history,
-                          color: _darkMode ? Colors.white70 : Colors.grey[700],
-                          size: 16,
+                        Row(
+                          children: [
+                            Icon(Icons.history, color: Colors.blue, size: 14),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: TextStyle(
+                                  color: _textColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          url.length > 30 ? '${url.substring(0, 30)}...' : url,
-                          style: TextStyle(
-                            color:
-                                _darkMode ? Colors.white70 : Colors.grey[700],
-                            fontSize: 10,
-                          ),
-                          maxLines: 2,
+                          url,
+                          style: TextStyle(color: _subTextColor, fontSize: 10),
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
@@ -1043,199 +1338,439 @@ class _BrowserScreenState extends State<BrowserScreen>
 
   Widget _buildUrlBar() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       decoration: BoxDecoration(
-        color: _darkMode ? Colors.grey[900]! : Colors.grey[200]!,
+        color: _surfaceColor,
         border: Border(
           bottom: BorderSide(
-            color: _darkMode ? Colors.grey[800]! : Colors.grey[300]!,
+            color: _darkMode
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.08),
           ),
         ),
       ),
       child: Row(
         children: [
-          // Back button
-          StreamBuilder<bool>(
-            stream: _controller?.canGoBack().asStream(),
-            builder: (context, snapshot) {
-              final canGoBack = snapshot.data ?? false;
-              return IconButton(
-                icon: Icon(
-                  Icons.arrow_back_ios_new,
-                  size: 16,
-                  color:
-                      canGoBack
-                          ? (_darkMode ? Colors.white : Colors.black)
-                          : (_darkMode ? Colors.grey[600] : Colors.grey[400]),
-                ),
-                onPressed:
-                    canGoBack
-                        ? () async {
-                          await _controller?.goBack();
-                          HapticFeedback.lightImpact();
-                        }
-                        : null,
-                style: IconButton.styleFrom(
-                  backgroundColor:
-                      _darkMode ? Colors.grey[800] : Colors.grey[300],
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  padding: const EdgeInsets.all(6),
-                  minimumSize: const Size(32, 32),
-                ),
-              );
+          _toolbarIconBtn(
+            icon: Icons.arrow_back_ios_new_rounded,
+            enabled: _canGoBack,
+            tooltip: 'Back',
+            onPressed: () async {
+              await _controller?.goBack();
+              HapticFeedback.lightImpact();
             },
           ),
-
-          // Forward button
-          StreamBuilder<bool>(
-            stream: _controller?.canGoForward().asStream(),
-            builder: (context, snapshot) {
-              final canGoForward = snapshot.data ?? false;
-              return IconButton(
-                icon: Icon(
-                  Icons.arrow_forward_ios,
-                  size: 16,
-                  color:
-                      canGoForward
-                          ? (_darkMode ? Colors.white : Colors.black)
-                          : (_darkMode ? Colors.grey[600] : Colors.grey[400]),
-                ),
-                onPressed:
-                    canGoForward
-                        ? () async {
-                          await _controller?.goForward();
-                          HapticFeedback.lightImpact();
-                        }
-                        : null,
-                style: IconButton.styleFrom(
-                  backgroundColor:
-                      _darkMode ? Colors.grey[800] : Colors.grey[300],
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  padding: const EdgeInsets.all(6),
-                  minimumSize: const Size(32, 32),
-                ),
-              );
+          const SizedBox(width: 4),
+          _toolbarIconBtn(
+            icon: Icons.arrow_forward_ios_rounded,
+            enabled: _canGoForward,
+            tooltip: 'Forward',
+            onPressed: () async {
+              await _controller?.goForward();
+              HapticFeedback.lightImpact();
             },
           ),
-
-          // URL bar
+          const SizedBox(width: 4),
+          _toolbarIconBtn(
+            icon: Icons.home_rounded,
+            enabled: true,
+            tooltip: 'Home',
+            onPressed: _goHome,
+          ),
           Expanded(
             child: Container(
+              height: 40,
               margin: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
-                color: _darkMode ? Colors.black : Colors.white,
+                color: _bgColor,
                 borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+                border: Border.all(
+                  color: _urlFocusNode.hasFocus
+                      ? Colors.blue
+                      : (_darkMode
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.black.withValues(alpha: 0.08)),
+                ),
               ),
               child: Row(
                 children: [
-                  if (_currentUrl.startsWith('https://'))
-                    const Padding(
-                      padding: EdgeInsets.only(left: 12),
-                      child: Icon(Icons.lock, size: 14, color: Colors.green),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 10, right: 4),
+                    child: Icon(
+                      _currentUrl.startsWith('https://')
+                          ? Icons.lock_rounded
+                          : Icons.public_rounded,
+                      size: 15,
+                      color: _currentUrl.startsWith('https://')
+                          ? Colors.green
+                          : _subTextColor,
                     ),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _urlController,
                       focusNode: _urlFocusNode,
-                      style: TextStyle(
-                        color: _darkMode ? Colors.white : Colors.black,
-                        fontSize: 14,
-                      ),
+                      style: TextStyle(color: _textColor, fontSize: 13.5),
                       decoration: InputDecoration(
                         border: InputBorder.none,
                         hintText: 'Search or enter URL',
                         hintStyle: TextStyle(
-                          color:
-                              _darkMode ? Colors.grey[400] : Colors.grey[600],
-                          fontSize: 14,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 12,
+                          color: _subTextColor,
+                          fontSize: 13.5,
                         ),
                         isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 8,
+                        ),
                       ),
                       maxLines: 1,
+                      keyboardType: TextInputType.url,
                       textInputAction: TextInputAction.go,
+                      onChanged: (val) => setState(() => _searchQuery = val),
                       onSubmitted: _loadUrl,
-                      onTap: () {
-                        setState(() => _showSearchSuggestions = true);
+                    ),
+                  ),
+                  if (_urlFocusNode.hasFocus && _urlController.text.isNotEmpty)
+                    IconButton(
+                      icon: Icon(Icons.close, size: 16, color: _subTextColor),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
+                      ),
+                      onPressed: () {
+                        _urlController.clear();
+                        setState(() => _searchQuery = '');
                       },
+                    )
+                  else
+                    IconButton(
+                      icon: Icon(
+                        _isCurrentPageBookmarked
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 18,
+                        color: _isCurrentPageBookmarked
+                            ? Colors.orange
+                            : _subTextColor,
+                      ),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      onPressed: _toggleBookmark,
                     ),
-                  ),
-                  // Menu button
-                  IconButton(
-                    icon: Icon(
-                      Icons.more_vert,
-                      size: 18,
-                      color: _darkMode ? Colors.white : Colors.black,
-                    ),
-                    onPressed: _showMainMenu,
-                    padding: const EdgeInsets.all(4),
-                  ),
                 ],
               ),
             ),
           ),
-
-          // Refresh/Stop button
-          IconButton(
-            icon: Icon(
-              _isLoading ? Icons.close : Icons.refresh,
-              size: 18,
-              color: _darkMode ? Colors.white : Colors.black,
-            ),
-            onPressed:
-                _isLoading
-                    ? () => _controller?.reload()
-                    : () => _controller?.reload(),
-            style: IconButton.styleFrom(
-              backgroundColor: _darkMode ? Colors.grey[800] : Colors.grey[300],
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              padding: const EdgeInsets.all(6),
-              minimumSize: const Size(32, 32),
-            ),
+          _toolbarIconBtn(
+            icon: _isLoading ? Icons.close_rounded : Icons.refresh_rounded,
+            enabled: true,
+            tooltip: _isLoading ? 'Stop' : 'Refresh',
+            onPressed: () {
+              if (_isLoading) {
+                _stopLoading();
+              } else {
+                _controller?.reload();
+              }
+            },
+          ),
+          const SizedBox(width: 4),
+          _toolbarIconBtn(
+            icon: Icons.more_vert_rounded,
+            enabled: true,
+            tooltip: 'Menu',
+            onPressed: _showMainMenu,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBannerAd() {
-    if (!_showAds || !_isBannerAdLoaded || _bannerAd == null) {
-      return Container(
-        height: 50,
-        color: _darkMode ? Colors.black : Colors.grey[100],
-        child: Center(
-          child: Text(
-            'ArinaCave Browser',
-            style: TextStyle(
-              color: _darkMode ? Colors.white54 : Colors.grey[600],
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
+  Widget _toolbarIconBtn({
+    required IconData icon,
+    required bool enabled,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return SizedBox(
+      width: 34,
+      height: 34,
+      child: IconButton(
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        icon: Icon(
+          icon,
+          size: 18,
+          color: enabled
+              ? _textColor
+              : _subTextColor.withValues(alpha: 0.35),
+        ),
+        onPressed: enabled ? onPressed : null,
+      ),
+    );
+  }
+
+  Widget _buildWebErrorOverlay() {
+    return Container(
+      color: _bgColor,
+      padding: const EdgeInsets.all(24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.wifi_off_rounded,
+              size: 64,
+              color: Colors.blue.withValues(alpha: 0.8),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Page could not be loaded',
+              style: TextStyle(
+                color: _textColor,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _webErrorMessage ?? 'Check your internet connection or URL.',
+              style: TextStyle(color: _subTextColor, fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _goHome,
+                  icon: const Icon(Icons.home_rounded),
+                  label: const Text('Home'),
+                ),
+                const SizedBox(width: 12),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    setState(() => _webErrorMessage = null);
+                    _controller?.reload();
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Try Again'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSuggestionsOverlay() {
+    final query = _searchQuery.trim().toLowerCase();
+    final matchingApps = _quickApps.where((app) {
+      if (query.isEmpty) return true;
+      return (app['name'] as String).toLowerCase().contains(query) ||
+          (app['url'] as String).toLowerCase().contains(query);
+    }).take(5).toList();
+
+    final matchingHistory = _history.reversed.where((item) {
+      if (query.isEmpty) return false;
+      final url = (item['url'] ?? '').toLowerCase();
+      final title = (item['title'] ?? '').toLowerCase();
+      return url.contains(query) || title.contains(query);
+    }).take(4).toList();
+
+    return Positioned.fill(
+      child: GestureDetector(
+        onTap: () {
+          FocusManager.instance.primaryFocus?.unfocus();
+          setState(() => _showSearchSuggestions = false);
+        },
+        child: Container(
+          color: Colors.black.withValues(alpha: 0.45),
+          alignment: Alignment.topCenter,
+          child: GestureDetector(
+            onTap: () {},
+            child: Container(
+              margin: const EdgeInsets.all(12),
+              constraints: const BoxConstraints(maxHeight: 380),
+              decoration: BoxDecoration(
+                color: _surfaceColor,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: _darkMode
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.black.withValues(alpha: 0.08),
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.search, size: 18, color: _subTextColor),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            query.isNotEmpty
+                                ? 'Search "${_searchQuery.trim()}" with ${_searchEngines[_defaultSearchEngine]!['name']}'
+                                : 'Quick Suggestions (${_searchEngines[_defaultSearchEngine]!['name']})',
+                            style: TextStyle(
+                              color: _textColor,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.close, size: 18, color: _subTextColor),
+                          onPressed: () {
+                            FocusManager.instance.primaryFocus?.unfocus();
+                            setState(() => _showSearchSuggestions = false);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      children: [
+                        if (query.isNotEmpty)
+                          ListTile(
+                            leading: const CircleAvatar(
+                              radius: 16,
+                              backgroundColor: Colors.blue,
+                              child: Icon(
+                                Icons.search,
+                                color: Colors.white,
+                                size: 16,
+                              ),
+                            ),
+                            title: Text(
+                              _searchQuery.trim(),
+                              style: TextStyle(
+                                color: _textColor,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
+                            ),
+                            subtitle: Text(
+                              'Search or open URL',
+                              style: TextStyle(
+                                color: _subTextColor,
+                                fontSize: 11,
+                              ),
+                            ),
+                            onTap: () => _loadUrl(_searchQuery),
+                          ),
+                        ...matchingHistory.map(
+                          (item) => ListTile(
+                            leading: Icon(Icons.history, color: _subTextColor),
+                            title: Text(
+                              item['title'] ?? item['url'] ?? '',
+                              style: TextStyle(color: _textColor, fontSize: 14),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              item['url'] ?? '',
+                              style: TextStyle(
+                                color: _subTextColor,
+                                fontSize: 11,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => _loadUrl(item['url'] ?? ''),
+                          ),
+                        ),
+                        ...matchingApps.map(
+                          (app) => ListTile(
+                            leading: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: app['color'] as Color,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                app['icon'] as IconData,
+                                color: Colors.white,
+                                size: 18,
+                              ),
+                            ),
+                            title: Text(
+                              app['name'] as String,
+                              style: TextStyle(
+                                color: _textColor,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            subtitle: Text(
+                              app['description'] as String,
+                              style: TextStyle(
+                                color: _subTextColor,
+                                fontSize: 11,
+                              ),
+                            ),
+                            trailing: Icon(
+                              Icons.north_west_rounded,
+                              size: 16,
+                              color: _subTextColor,
+                            ),
+                            onTap: () => _loadUrl(app['url'] as String),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _buildBannerAd() {
+    if (kIsWeb || !_showAds || !_isBannerAdLoaded || _bannerAd == null) {
+      return const SizedBox.shrink();
     }
 
     return Container(
+      width: _bannerAd!.size.width.toDouble(),
       height: _bannerAd!.size.height.toDouble(),
-      color: Colors.transparent,
       alignment: Alignment.center,
+      color: _bgColor,
       child: AdWidget(ad: _bannerAd!),
     );
   }
@@ -1243,285 +1778,239 @@ class _BrowserScreenState extends State<BrowserScreen>
   void _showMainMenu() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
+      backgroundColor: _surfaceColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       isScrollControlled: true,
-      builder: (context) {
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Handle
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    color: _darkMode ? Colors.grey[700] : Colors.grey[300],
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-
-                // Header
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color:
-                            _darkMode ? Colors.grey[800]! : Colors.grey[200]!,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 4,
+                      margin: const EdgeInsets.symmetric(vertical: 12),
+                      decoration: BoxDecoration(
+                        color: _darkMode ? Colors.grey[700] : Colors.grey[300],
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.public,
-                        color: _darkMode ? Colors.white : Colors.black,
-                        size: 28,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ArinaCave Browser',
-                              style: TextStyle(
-                                color: _darkMode ? Colors.white : Colors.black,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.public, color: Colors.blue, size: 28),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'ArinaCave Browser',
+                                  style: TextStyle(
+                                    color: _textColor,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                Text(
+                                  !_showHomepage && _currentTitle.isNotEmpty
+                                      ? _currentTitle
+                                      : 'Home Page',
+                                  style: TextStyle(
+                                    color: _subTextColor,
+                                    fontSize: 12,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
                             ),
-                            Text(
-                              _currentTitle.isNotEmpty
-                                  ? _currentTitle
-                                  : 'Ready to browse',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: GridView.count(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: 4,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                        children: [
+                          _buildMenuButton(
+                            icon: Icons.bookmarks_rounded,
+                            label: 'Bookmarks',
+                            color: Colors.orange,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _showBookmarks();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.history_rounded,
+                            label: 'History',
+                            color: Colors.blue,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _showHistory();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.copy_rounded,
+                            label: 'Copy URL',
+                            color: Colors.purple,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _sharePage();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.translate_rounded,
+                            label: 'Translate',
+                            color: Colors.indigo,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _translatePage();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.home_rounded,
+                            label: 'Home',
+                            color: Colors.teal,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _goHome();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: _darkMode
+                                ? Icons.light_mode_rounded
+                                : Icons.dark_mode_rounded,
+                            label: _darkMode ? 'Light UI' : 'Dark UI',
+                            color: Colors.deepPurple,
+                            onTap: () {
+                              setState(() => _darkMode = !_darkMode);
+                              setSheetState(() {});
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.settings_rounded,
+                            label: 'Settings',
+                            color: Colors.blueGrey,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _showSettings();
+                            },
+                          ),
+                          _buildMenuButton(
+                            icon: Icons.info_outline_rounded,
+                            label: 'About',
+                            color: Colors.green,
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              _showAboutDialog();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Column(
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Desktop Mode',
+                              style: TextStyle(color: _textColor, fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              'Request desktop version of websites',
                               style: TextStyle(
-                                color:
-                                    _darkMode
-                                        ? Colors.grey[400]
-                                        : Colors.grey[600],
+                                color: _subTextColor,
                                 fontSize: 12,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Quick actions grid
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: GridView.count(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisCount: 4,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                    children: [
-                      _buildMenuButton(
-                        icon: Icons.bookmark,
-                        label: 'Bookmarks',
-                        color: Colors.orange,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _showBookmarks();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.history,
-                        label: 'History',
-                        color: Colors.blue,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _showHistory();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.download,
-                        label: 'Downloads',
-                        color: Colors.green,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _showDownloads();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.share,
-                        label: 'Share',
-                        color: Colors.purple,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _sharePage();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.qr_code_scanner,
-                        label: 'QR Scan',
-                        color: Colors.teal,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _scanQRCode();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.translate,
-                        label: 'Translate',
-                        color: Colors.indigo,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _translatePage();
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.nightlight,
-                        label: 'Dark Mode',
-                        color: Colors.deepPurple,
-                        onTap: () {
-                          setState(() => _darkMode = !_darkMode);
-                          Navigator.pop(context);
-                        },
-                      ),
-                      _buildMenuButton(
-                        icon: Icons.settings,
-                        label: 'Settings',
-                        color: Colors.grey,
-                        onTap: () {
-                          Navigator.pop(context);
-                          _showSettings();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Settings toggles
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          'Desktop Mode',
-                          style: TextStyle(
-                            color: _darkMode ? Colors.white : Colors.black,
-                            fontSize: 14,
+                            value: _desktopMode,
+                            activeTrackColor: Colors.blue,
+                            onChanged: (value) async {
+                              setState(() => _desktopMode = value);
+                              setSheetState(() {});
+                              await _controller?.setUserAgent(
+                                value ? _desktopUserAgent : _mobileUserAgent,
+                              );
+                              if (!_showHomepage) {
+                                await _controller?.reload();
+                              }
+                            },
                           ),
-                        ),
-                        subtitle: Text(
-                          'View websites in desktop version',
-                          style: TextStyle(
-                            color:
-                                _darkMode ? Colors.grey[400] : Colors.grey[600],
-                            fontSize: 12,
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Ad Block',
+                              style: TextStyle(color: _textColor, fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              'Block intrusive web ads & trackers',
+                              style: TextStyle(
+                                color: _subTextColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                            value: _enableAdBlock,
+                            activeTrackColor: Colors.blue,
+                            onChanged: (value) {
+                              setState(() => _enableAdBlock = value);
+                              setSheetState(() {});
+                              if (!_showHomepage) {
+                                _controller?.reload();
+                              }
+                            },
                           ),
-                        ),
-                        value: _desktopMode,
-                        onChanged: (value) {
-                          setState(() {
-                            _desktopMode = value;
-                            _controller?.setUserAgent(
-                              value
-                                  ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                                  : _userAgent,
-                            );
-                          });
-                        },
-                        activeColor: Colors.blue,
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          'Show Ads',
-                          style: TextStyle(
-                            color: _darkMode ? Colors.white : Colors.black,
-                            fontSize: 14,
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Show App Ads',
+                              style: TextStyle(color: _textColor, fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              'Support ArinaCave Browser',
+                              style: TextStyle(
+                                color: _subTextColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                            value: _showAds,
+                            activeTrackColor: Colors.blue,
+                            onChanged: (value) {
+                              setState(() {
+                                _showAds = value;
+                                if (value) {
+                                  _initializeAds();
+                                } else {
+                                  _disposeAds();
+                                }
+                              });
+                              setSheetState(() {});
+                            },
                           ),
-                        ),
-                        subtitle: Text(
-                          'Display ads for free browsing',
-                          style: TextStyle(
-                            color:
-                                _darkMode ? Colors.grey[400] : Colors.grey[600],
-                            fontSize: 12,
-                          ),
-                        ),
-                        value: _showAds,
-                        onChanged: (value) {
-                          setState(() {
-                            _showAds = value;
-                            if (value) {
-                              _initializeAds();
-                            } else {
-                              _bannerAd?.dispose();
-                              _interstitialAd?.dispose();
-                            }
-                          });
-                        },
-                        activeColor: Colors.blue,
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(
-                          Icons.info,
-                          color: _darkMode ? Colors.white : Colors.black,
-                        ),
-                        title: Text(
-                          'About ArinaCave Browser',
-                          style: TextStyle(
-                            color: _darkMode ? Colors.white : Colors.black,
-                            fontSize: 14,
-                          ),
-                        ),
-                        trailing: Icon(
-                          Icons.chevron_right,
-                          color: _darkMode ? Colors.white : Colors.black,
-                        ),
-                        onTap: () {
-                          Navigator.pop(context);
-                          _showAboutDialog();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 20),
-
-                // Close button
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          _darkMode ? Colors.grey[800] : Colors.grey[200],
-                      minimumSize: const Size(double.infinity, 45),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(25),
+                        ],
                       ),
                     ),
-                    child: Text(
-                      'Close',
-                      style: TextStyle(
-                        color: _darkMode ? Colors.white : Colors.black,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
+                    const SizedBox(height: 12),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -1536,42 +2025,134 @@ class _BrowserScreenState extends State<BrowserScreen>
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: color.withValues(),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: color, size: 22),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(12),
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: _darkMode ? Colors.white70 : Colors.grey[700],
-                fontSize: 10,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: TextStyle(color: _textColor, fontSize: 11),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
       ),
     );
   }
 
   void _showBookmarks() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Bookmarks feature coming soon!'),
-        duration: Duration(seconds: 2),
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: _surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Bookmarks',
+                        style: TextStyle(
+                          color: _textColor,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (!_showHomepage && _currentUrl.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: () {
+                            _toggleBookmark();
+                            setSheetState(() {});
+                          },
+                          icon: Icon(
+                            _isCurrentPageBookmarked
+                                ? Icons.bookmark_remove
+                                : Icons.bookmark_add,
+                          ),
+                          label: Text(
+                            _isCurrentPageBookmarked
+                                ? 'Remove Current'
+                                : 'Add Current',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                if (_bookmarks.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Text(
+                      'No bookmarks yet. Tap the bookmark icon on any page to save it.',
+                      style: TextStyle(color: _subTextColor, fontSize: 13),
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _bookmarks.length,
+                      itemBuilder: (context, index) {
+                        final item = _bookmarks[index];
+                        return ListTile(
+                          leading: const Icon(
+                            Icons.bookmark_rounded,
+                            color: Colors.orange,
+                          ),
+                          title: Text(
+                            item['title'] ?? '',
+                            style: TextStyle(color: _textColor, fontSize: 14),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            item['url'] ?? '',
+                            style: TextStyle(color: _subTextColor, fontSize: 11),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: IconButton(
+                            icon: Icon(
+                              Icons.delete_outline,
+                              color: _subTextColor,
+                              size: 20,
+                            ),
+                            onPressed: () {
+                              setState(() => _bookmarks.removeAt(index));
+                              setSheetState(() {});
+                            },
+                          ),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _loadUrl(item['url'] ?? '');
+                          },
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -1579,190 +2160,131 @@ class _BrowserScreenState extends State<BrowserScreen>
   void _showHistory() {
     showDialog(
       context: context,
-      builder:
-          (context) => AlertDialog(
-            backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
-            title: Text(
-              'Browser History',
-              style: TextStyle(color: _darkMode ? Colors.white : Colors.black),
-            ),
-            content: SizedBox(
-              width: double.maxFinite,
-              height: 300,
-              child:
-                  _history.isEmpty
-                      ? Center(
-                        child: Text(
-                          'No history yet',
-                          style: TextStyle(
-                            color:
-                                _darkMode ? Colors.grey[400] : Colors.grey[600],
-                          ),
-                        ),
-                      )
-                      : ListView.builder(
-                        itemCount: _history.length,
-                        itemBuilder: (context, index) {
-                          final url = _history.reversed.toList()[index];
-                          return ListTile(
-                            leading: const Icon(Icons.history, size: 20),
-                            title: Text(
-                              url.length > 40
-                                  ? '${url.substring(0, 40)}...'
-                                  : url,
-                              style: TextStyle(
-                                color: _darkMode ? Colors.white : Colors.black,
-                                fontSize: 12,
-                              ),
-                            ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.open_in_new, size: 16),
-                              onPressed: () => _loadUrl(url),
-                            ),
-                            onTap: () {
-                              Navigator.pop(context);
-                              _loadUrl(url);
-                            },
-                          );
-                        },
-                      ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(
-                  'Close',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _surfaceColor,
+        title: Text('Browser History', style: TextStyle(color: _textColor)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 320,
+          child: _history.isEmpty
+              ? Center(
+                  child: Text(
+                    'No history yet',
+                    style: TextStyle(color: _subTextColor),
                   ),
-                ),
-              ),
-              if (_history.isNotEmpty)
-                TextButton(
-                  onPressed: () {
-                    setState(() => _history.clear());
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('History cleared'),
-                        backgroundColor: Colors.green,
+                )
+              : ListView.builder(
+                  itemCount: _history.length,
+                  itemBuilder: (context, index) {
+                    final item = _history.reversed.toList()[index];
+                    final url = item['url'] ?? '';
+                    final title = item['title'] ?? url;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.history, size: 20, color: _subTextColor),
+                      title: Text(
+                        title,
+                        style: TextStyle(color: _textColor, fontSize: 13),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
+                      subtitle: Text(
+                        url,
+                        style: TextStyle(color: _subTextColor, fontSize: 11),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _loadUrl(url);
+                      },
                     );
                   },
-                  child: const Text(
-                    'Clear All',
-                    style: TextStyle(color: Colors.red),
-                  ),
                 ),
-            ],
+        ),
+        actions: [
+          if (_history.isNotEmpty)
+            TextButton(
+              onPressed: () {
+                setState(() => _history.clear());
+                Navigator.pop(ctx);
+                _showSnack('History cleared', isSuccess: true);
+              },
+              child: const Text(
+                'Clear All',
+                style: TextStyle(color: Colors.red),
+              ),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Close', style: TextStyle(color: _textColor)),
           ),
-    );
-  }
-
-  void _showDownloads() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Downloads feature coming soon!'),
-        duration: Duration(seconds: 2),
+        ],
       ),
     );
   }
 
   void _sharePage() {
-    if (_currentUrl.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Share: $_currentUrl'),
-          action: SnackBarAction(
-            label: 'Copy',
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: _currentUrl));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('URL copied!'),
-                  backgroundColor: Colors.green,
-                ),
-              );
-            },
-          ),
-        ),
-      );
+    if (!_showHomepage && _currentUrl.isNotEmpty) {
+      Clipboard.setData(ClipboardData(text: _currentUrl));
+      _showSnack('URL copied to clipboard', isSuccess: true);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No page to share'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showSnack('Open a webpage first to copy its URL');
     }
   }
 
-  void _scanQRCode() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('QR Code scanner coming soon!'),
-        duration: Duration(seconds: 2),
-      ),
-    );
-  }
-
   void _translatePage() {
-    if (_currentUrl.isNotEmpty) {
+    if (!_showHomepage && _currentUrl.isNotEmpty) {
       final translateUrl =
           'https://translate.google.com/translate?hl=en&sl=auto&tl=en&u=${Uri.encodeComponent(_currentUrl)}';
       _loadUrl(translateUrl);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No page to translate'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showSnack('Open a webpage first to translate it');
     }
   }
 
   void _showSettings() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
+      backgroundColor: _surfaceColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) {
+      builder: (ctx) {
         return StatefulBuilder(
-          builder: (context, setState) {
-            return Container(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Browser Settings',
-                    style: TextStyle(
-                      color: _darkMode ? Colors.white : Colors.black,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Search Engine
-                  Text(
-                    'Default Search Engine',
-                    style: TextStyle(
-                      color: _darkMode ? Colors.white : Colors.black,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButton<String>(
-                    value: _defaultSearchEngine,
-                    isExpanded: true,
-                    items:
-                        _searchEngines.entries.map((entry) {
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Browser Settings',
+                        style: TextStyle(
+                          color: _textColor,
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Default Search Engine',
+                        style: TextStyle(
+                          color: _textColor,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      DropdownButton<String>(
+                        value: _defaultSearchEngine,
+                        isExpanded: true,
+                        dropdownColor: _surfaceColor,
+                        items: _searchEngines.entries.map((entry) {
                           return DropdownMenuItem(
                             value: entry.key,
                             child: Row(
@@ -1770,159 +2292,117 @@ class _BrowserScreenState extends State<BrowserScreen>
                                 Icon(
                                   entry.value['icon'] as IconData,
                                   color: entry.value['color'] as Color,
+                                  size: 20,
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 10),
                                 Text(
                                   entry.value['name'] as String,
-                                  style: TextStyle(
-                                    color:
-                                        _darkMode ? Colors.white : Colors.black,
-                                  ),
+                                  style: TextStyle(color: _textColor),
                                 ),
                               ],
                             ),
                           );
                         }).toList(),
-                    onChanged: (value) {
-                      setState(() => _defaultSearchEngine = value!);
-                    },
-                    dropdownColor: _darkMode ? Colors.grey[800] : Colors.white,
-                    style: TextStyle(
-                      color: _darkMode ? Colors.white : Colors.black,
-                    ),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // Settings toggles
-                  SwitchListTile(
-                    title: Text(
-                      'JavaScript',
-                      style: TextStyle(
-                        color: _darkMode ? Colors.white : Colors.black,
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() => _defaultSearchEngine = value);
+                          setSheetState(() {});
+                        },
                       ),
-                    ),
-                    value: _javascriptEnabled,
-                    onChanged: (value) {
-                      setState(() {
-                        _javascriptEnabled = value;
-                        _controller?.setJavaScriptMode(
-                          value
-                              ? JavaScriptMode.unrestricted
-                              : JavaScriptMode.disabled,
-                        );
-                      });
-                    },
-                    activeColor: Colors.blue,
-                  ),
-
-                  SwitchListTile(
-                    title: Text(
-                      'Enable Ad Block',
-                      style: TextStyle(
-                        color: _darkMode ? Colors.white : Colors.black,
-                      ),
-                    ),
-                    value: _enableAdBlock,
-                    onChanged: (value) {
-                      setState(() {
-                        _enableAdBlock = value;
-                        if (value) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Ad Block enabled'),
-                              backgroundColor: Colors.green,
-                            ),
+                      const SizedBox(height: 12),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Enable JavaScript',
+                          style: TextStyle(color: _textColor),
+                        ),
+                        value: _javascriptEnabled,
+                        activeTrackColor: Colors.blue,
+                        onChanged: (value) async {
+                          setState(() => _javascriptEnabled = value);
+                          setSheetState(() {});
+                          await _controller?.setJavaScriptMode(
+                            value
+                                ? JavaScriptMode.unrestricted
+                                : JavaScriptMode.disabled,
                           );
-                        }
-                      });
-                    },
-                    activeColor: Colors.blue,
-                  ),
-
-                  // Ad frequency
-                  const SizedBox(height: 20),
-                  Text(
-                    'Ad Frequency',
-                    style: TextStyle(
-                      color: _darkMode ? Colors.white : Colors.black,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  Slider(
-                    value: _adFrequency.toDouble(),
-                    min: 3,
-                    max: 10,
-                    divisions: 7,
-                    label: 'Every $_adFrequency navigations',
-                    onChanged: (value) {
-                      setState(() => _adFrequency = value.toInt());
-                    },
-                    activeColor: Colors.blue,
-                    inactiveColor:
-                        _darkMode ? Colors.grey[700] : Colors.grey[300],
-                  ),
-
-                  // Clear data
-                  const SizedBox(height: 20),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      Icons.delete_sweep,
-                      color: _darkMode ? Colors.white : Colors.black,
-                    ),
-                    title: Text(
-                      'Clear Browser Data',
-                      style: TextStyle(
-                        color: _darkMode ? Colors.white : Colors.black,
+                        },
                       ),
-                    ),
-                    onTap: () {
-                      showDialog(
-                        context: context,
-                        builder:
-                            (context) => AlertDialog(
-                              backgroundColor:
-                                  _darkMode ? Colors.grey[900] : Colors.white,
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Enable Ad Block',
+                          style: TextStyle(color: _textColor),
+                        ),
+                        value: _enableAdBlock,
+                        activeTrackColor: Colors.blue,
+                        onChanged: (value) {
+                          setState(() => _enableAdBlock = value);
+                          setSheetState(() {});
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Interstitial Ad Frequency (every $_adFrequency pages)',
+                        style: TextStyle(
+                          color: _textColor,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Slider(
+                        value: _adFrequency.toDouble(),
+                        min: 3,
+                        max: 10,
+                        divisions: 7,
+                        label: '$_adFrequency',
+                        activeColor: Colors.blue,
+                        onChanged: (value) {
+                          setState(() => _adFrequency = value.toInt());
+                          setSheetState(() {});
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(
+                          Icons.delete_sweep_rounded,
+                          color: Colors.redAccent,
+                        ),
+                        title: Text(
+                          'Clear Browser Data',
+                          style: TextStyle(color: _textColor),
+                        ),
+                        onTap: () {
+                          showDialog(
+                            context: context,
+                            builder: (dlgCtx) => AlertDialog(
+                              backgroundColor: _surfaceColor,
                               title: Text(
                                 'Clear Browser Data',
-                                style: TextStyle(
-                                  color:
-                                      _darkMode ? Colors.white : Colors.black,
-                                ),
+                                style: TextStyle(color: _textColor),
                               ),
                               content: Text(
-                                'This will clear history, cookies, and cache. Continue?',
-                                style: TextStyle(
-                                  color:
-                                      _darkMode ? Colors.white : Colors.black,
-                                ),
+                                'This clears browsing history and WebView cache. Continue?',
+                                style: TextStyle(color: _subTextColor),
                               ),
                               actions: [
                                 TextButton(
-                                  onPressed: () => Navigator.pop(context),
+                                  onPressed: () => Navigator.pop(dlgCtx),
                                   child: Text(
                                     'Cancel',
-                                    style: TextStyle(
-                                      color:
-                                          _darkMode
-                                              ? Colors.white
-                                              : Colors.black,
-                                    ),
+                                    style: TextStyle(color: _textColor),
                                   ),
                                 ),
                                 TextButton(
-                                  onPressed: () {
+                                  onPressed: () async {
                                     setState(() => _history.clear());
-                                    _controller?.clearCache();
-                                    Navigator.pop(context);
-                                    Navigator.pop(context);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('Browser data cleared'),
-                                        backgroundColor: Colors.green,
-                                      ),
+                                    await _controller?.clearCache();
+                                    if (!dlgCtx.mounted || !ctx.mounted) return;
+                                    Navigator.pop(dlgCtx);
+                                    Navigator.pop(ctx);
+                                    _showSnack(
+                                      'Browser data cleared',
+                                      isSuccess: true,
                                     );
                                   },
                                   child: const Text(
@@ -1932,43 +2412,31 @@ class _BrowserScreenState extends State<BrowserScreen>
                                 ),
                               ],
                             ),
-                      );
-                    },
-                  ),
-
-                  const SizedBox(height: 30),
-
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        style: TextButton.styleFrom(
-                          foregroundColor:
-                              _darkMode ? Colors.white : Colors.black,
-                        ),
-                        child: const Text('Close'),
-                      ),
-                      ElevatedButton(
-                        onPressed: () {
-                          Navigator.pop(context);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Settings saved'),
-                              backgroundColor: Colors.green,
-                            ),
                           );
                         },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.blue,
+                      ),
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _showSnack('Settings saved', isSuccess: true);
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.blue,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text('Done'),
                         ),
-                        child: const Text('Save'),
                       ),
                     ],
                   ),
-
-                  const SizedBox(height: 20),
-                ],
+                ),
               ),
             );
           },
@@ -1980,148 +2448,45 @@ class _BrowserScreenState extends State<BrowserScreen>
   void _showAboutDialog() {
     showDialog(
       context: context,
-      builder:
-          (context) => AlertDialog(
-            backgroundColor: _darkMode ? Colors.grey[900] : Colors.white,
-            title: Row(
-              children: [
-                Icon(Icons.public, color: Colors.blue, size: 30),
-                const SizedBox(width: 12),
-                Text(
-                  'ArinaCave Browser',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Version: 2.0.0',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'A fast, secure, and modern web browser with advanced features.',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.grey[400] : Colors.grey[600],
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Features:',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                ...[
-                  '• Desktop Mode',
-                  '• Ad Block',
-                  '• Quick Apps',
-                  '• Dark Mode',
-                  '• Secure Browsing',
-                ].map(
-                  (feature) => Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(
-                      feature,
-                      style: TextStyle(
-                        color: _darkMode ? Colors.grey[300] : Colors.grey[700],
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(
-                  'Close',
-                  style: TextStyle(
-                    color: _darkMode ? Colors.white : Colors.black,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _loadUrl('https://github.com');
-                },
-                child: const Text(
-                  'Website',
-                  style: TextStyle(color: Colors.blue),
-                ),
-              ),
-            ],
-          ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-
-    return Scaffold(
-      backgroundColor: _darkMode ? Colors.black : Colors.grey[50],
-      body: SafeArea(
-        child: Column(
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _surfaceColor,
+        title: Row(
           children: [
-            // URL Bar
-            _buildUrlBar(),
-
-            // Progress indicator
-            if (_isLoading)
-              LinearProgressIndicator(
-                value: _progress,
-                backgroundColor: Colors.transparent,
-                color: Colors.blue,
-                minHeight: 2,
-              ),
-
-            // WebView or Homepage
-            Expanded(
-              child: Stack(
-                children: [
-                  if (_controller != null) ...[
-                    if (_showHomepage)
-                      _buildHomepage()
-                    else
-                      WebViewWidget(controller: _controller!),
-                  ],
-                  if (!_showHomepage && _controller == null)
-                    const Center(child: CircularProgressIndicator()),
-                ],
+            const Icon(Icons.public, color: Colors.blue, size: 28),
+            const SizedBox(width: 10),
+            Text(
+              'ArinaCave Browser',
+              style: TextStyle(
+                color: _textColor,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
               ),
             ),
-
-            // Bottom banner ad
-            _buildBannerAd(),
           ],
         ),
+        content: Text(
+          'Version 2.0.0\n\nA fast, secure, and lightweight mobile browser with Desktop Mode, Ad Block, Bookmarks, and Dark UI.',
+          style: TextStyle(color: _subTextColor, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Close', style: TextStyle(color: _textColor)),
+          ),
+        ],
       ),
     );
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _urlFocusNode.removeListener(_handleUrlFocusChange);
+    _homeSearchFocusNode.removeListener(_handleHomeFocusChange);
     _urlController.dispose();
     _urlFocusNode.dispose();
-    _bannerAd?.dispose();
-    _interstitialAd?.dispose();
+    _homeSearchController.dispose();
+    _homeSearchFocusNode.dispose();
+    _disposeAds();
     super.dispose();
   }
 }

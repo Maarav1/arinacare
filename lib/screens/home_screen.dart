@@ -1,42 +1,44 @@
-import 'dart:async';
-// ignore: unused_import
-import 'package:arina_cave/screens/feed_screen.dart';
-
-import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/services.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import 'package:arina_cave/services/ad_service.dart';
 import 'package:arina_cave/widgets/ad_banner.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:shimmer/shimmer.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:flutter_linkify/flutter_linkify.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_linkify/flutter_linkify.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shimmer/shimmer.dart';
+import 'package:url_launcher/url_launcher.dart';
+
 // Constants for better maintainability
 class AppConstants {
   static const String appName = 'ArinaCave';
   static const Duration adRefreshInterval = Duration(minutes: 5);
-  static const Duration buttonLoadingDelay = Duration(milliseconds: 300);
+  static const Duration buttonLoadingDelay = Duration(milliseconds: 180);
   static const int maxPostsInitialLoad = 20;
-  static const int postsPerPage = 10;
+  static const int postsPerPage = 15;
   static const int maxCommentLength = 500;
   static const int maxPostLength = 2000;
   static const int maxNestedCommentDepth = 5;
 
   static const String bannerAdId = 'ca-app-pub-1472609237394607/7118264698';
-  static const String interstitialAdId = 'ca-app-pub-1472609237394607/5863485201';
+  static const String interstitialAdId =
+      'ca-app-pub-1472609237394607/5863485201';
 
   // Error messages
   static const String errorGeneric = 'Something went wrong. Please try again.';
-  static const String errorNetwork = 'Network error. Please check your connection.';
-  static const String errorPostDelete = 'Unable to delete post. Please try again.';
+  static const String errorNetwork =
+      'Network error. Please check your connection.';
+  static const String errorPostDelete =
+      'Unable to delete post. Please try again.';
   static const String errorLikePost = 'Unable to like post. Please try again.';
-  static const String errorAddComment = 'Unable to add comment. Please try again.';
-  static const String errorLikeComment = 'Unable to like comment. Please try again.';
+  static const String errorAddComment =
+      'Unable to add comment. Please try again.';
+  static const String errorLikeComment =
+      'Unable to like comment. Please try again.';
   static const String successPostDelete = 'Post deleted successfully';
 
   // Notification types
@@ -49,7 +51,19 @@ class AppConstants {
 
 class NewsConstants {
   static const String bannerAdUnitId = 'ca-app-pub-1472609237394607/8084106825';
-  static const String interstitialAdUnitId = 'ca-app-pub-1472609237394607/3819175757';
+  static const String interstitialAdUnitId =
+      'ca-app-pub-1472609237394607/3819175757';
+}
+
+// Safe Date Helper
+DateTime _safeParseDate(dynamic raw) {
+  if (raw is Timestamp) return raw.toDate();
+  if (raw is DateTime) return raw;
+  if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+  if (raw is String && raw.isNotEmpty) {
+    return DateTime.tryParse(raw) ?? DateTime.now();
+  }
+  return DateTime.now();
 }
 
 // Enhanced utility functions
@@ -76,10 +90,11 @@ class AppUtils {
     String message, {
     bool isError = false,
   }) {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: isError ? Colors.red : Colors.green,
+        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -90,7 +105,8 @@ class AppUtils {
   }
 
   static String generateCommentId() {
-    return '${DateTime.now().millisecondsSinceEpoch}_${UniqueKey().toString().replaceAll('[#]', '').replaceAll(']', '')}';
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'u';
+    return '${DateTime.now().microsecondsSinceEpoch}_$uid';
   }
 
   static List<String> extractMentions(String text) {
@@ -117,24 +133,31 @@ class LinkableText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SelectionArea(
-      child: Linkify(
-        onOpen: (link) async {
-          if (await canLaunchUrl(Uri.parse(link.url))) {
-            await launchUrl(Uri.parse(link.url));
+    return SelectableLinkify(
+      onOpen: (link) async {
+        final uri = Uri.tryParse(link.url);
+        if (uri == null) return;
+        try {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        } catch (e) {
+          if (kDebugMode) {
+            debugPrint('Could not launch ${link.url}: $e');
           }
-        },
-        text: text,
-        style: style ?? const TextStyle(fontSize: 16, height: 1.4),
-        textAlign: textAlign,
-        linkStyle: TextStyle(
-          color: Colors.blue.shade700,
-          decoration: TextDecoration.underline,
-        ),
+        }
+      },
+      text: text,
+      style:
+          style ??
+          const TextStyle(fontSize: 15.5, height: 1.45, color: Colors.black87),
+      textAlign: textAlign,
+      linkStyle: TextStyle(
+        color: Colors.blue.shade700,
+        decoration: TextDecoration.underline,
       ),
     );
   }
 }
+
 // App Lifecycle Handler
 class LifecycleEventHandler extends WidgetsBindingObserver {
   final AsyncCallback resumeCallBack;
@@ -161,7 +184,6 @@ class LifecycleEventHandler extends WidgetsBindingObserver {
   }
 }
 
-
 // Enhanced notification system
 class NotificationManager {
   static final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -176,12 +198,19 @@ class NotificationManager {
     String? message,
   }) async {
     try {
-      if (targetUserId == triggeredByUserId) return;
+      if (targetUserId.isEmpty ||
+          triggeredByUserId.isEmpty ||
+          targetUserId == triggeredByUserId) {
+        return;
+      }
 
       final triggeredByUserDoc =
           await _firestore.collection('users').doc(triggeredByUserId).get();
+      final userData = triggeredByUserDoc.data() ?? {};
       final triggeredByName =
-          triggeredByUserDoc.data()?['fullName'] ?? 'Someone';
+          (userData['fullName'] as String?) ??
+          (userData['firstName'] as String?) ??
+          'Someone';
 
       String notificationTitle = '';
       String notificationBody = '';
@@ -221,15 +250,15 @@ class NotificationManager {
         'body': notificationBody,
         'message': message,
         'isRead': false,
-        'timestamp': DateTime.now(),
+        'timestamp': FieldValue.serverTimestamp(),
       });
 
-      await _firestore.collection('users').doc(targetUserId).update({
+      await _firestore.collection('users').doc(targetUserId).set({
         'unreadNotificationCount': FieldValue.increment(1),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       if (kDebugMode) {
-        print('Error sending notification: $e');
+        debugPrint('Error sending notification: $e');
       }
     }
   }
@@ -248,9 +277,9 @@ class NotificationManager {
     }
     await batch.commit();
 
-    await _firestore.collection('users').doc(userId).update({
+    await _firestore.collection('users').doc(userId).set({
       'unreadNotificationCount': 0,
-    });
+    }, SetOptions(merge: true));
   }
 }
 
@@ -291,23 +320,23 @@ class CommentManager {
   }) async {
     try {
       final postRef = _firestore.collection('posts').doc(postId);
-      final postDoc = await postRef.get();
-
-      if (!postDoc.exists) throw Exception('Post not found');
-
-      final currentComments = List<Map<String, dynamic>>.from(
-        postDoc['comments'] ?? [],
-      );
-      final updatedComments = _updateCommentExpansionInTree(
-        currentComments,
-        commentId,
-        isExpanded,
-      );
-
-      await postRef.update({'comments': updatedComments});
+      await _firestore.runTransaction((tx) async {
+        final postDoc = await tx.get(postRef);
+        if (!postDoc.exists) throw Exception('Post not found');
+        final data = postDoc.data() ?? {};
+        final currentComments = List<Map<String, dynamic>>.from(
+          data['comments'] ?? [],
+        );
+        final updatedComments = _updateCommentExpansionInTree(
+          currentComments,
+          commentId,
+          isExpanded,
+        );
+        tx.update(postRef, {'comments': updatedComments});
+      });
     } catch (e) {
       if (kDebugMode) {
-        print('Error updating comment expansion: $e');
+        debugPrint('Error updating comment expansion: $e');
       }
       rethrow;
     }
@@ -321,7 +350,8 @@ class CommentManager {
     return comments.map((comment) {
       if (comment['id'] == commentId) {
         return {...comment, 'isExpanded': isExpanded};
-      } else if (comment['replies'] != null && comment['replies'].isNotEmpty) {
+      } else if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
         return {
           ...comment,
           'replies': _updateCommentExpansionInTree(
@@ -342,57 +372,71 @@ class CommentManager {
   }) async {
     try {
       final postRef = _firestore.collection('posts').doc(postId);
-      final postDoc = await postRef.get();
+      String postOwnerId = '';
+      Map<String, dynamic>? parentComment;
 
-      if (!postDoc.exists) throw Exception('Post not found');
+      await _firestore.runTransaction((tx) async {
+        final postDoc = await tx.get(postRef);
+        if (!postDoc.exists) throw Exception('Post not found');
+        final data = postDoc.data() ?? {};
+        postOwnerId = (data['userId'] as String?) ?? '';
 
-      final currentComments = List<Map<String, dynamic>>.from(
-        postDoc['comments'] ?? [],
-      );
+        final currentComments = List<Map<String, dynamic>>.from(
+          data['comments'] ?? [],
+        );
+
+        if (comment['parentCommentId'] != null) {
+          parentComment = _findCommentById(
+            currentComments,
+            comment['parentCommentId'] as String,
+          );
+          final updatedComments = _addReplyToComment(currentComments, comment);
+          tx.update(postRef, {
+            'comments': updatedComments,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          currentComments.add(comment);
+          tx.update(postRef, {
+            'comments': currentComments,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
 
       if (comment['parentCommentId'] != null) {
-        final updatedComments = _addReplyToComment(currentComments, comment);
-        await postRef.update({'comments': updatedComments});
-
-        final parentComment = _findCommentById(
-          currentComments,
-          comment['parentCommentId']!,
-        );
-        if (parentComment != null &&
-            parentComment['userId'] != triggeredByUserId) {
+        final parentUserId = (parentComment?['userId'] as String?) ?? '';
+        if (parentUserId.isNotEmpty && parentUserId != triggeredByUserId) {
           await NotificationManager.sendNotification(
             type: AppConstants.notificationCommentComment,
-            targetUserId: parentComment['userId'],
+            targetUserId: parentUserId,
             triggeredByUserId: triggeredByUserId,
             postId: postId,
-            commentId: comment['id'],
-            parentCommentId: comment['parentCommentId'],
-            message: comment['text'],
+            commentId: comment['id'] as String?,
+            parentCommentId: comment['parentCommentId'] as String?,
+            message: comment['text'] as String?,
           );
         }
-      } else {
-        currentComments.add(comment);
-        await postRef.update({'comments': currentComments});
-
-        final postOwnerId = postDoc['userId'];
-        if (postOwnerId != triggeredByUserId) {
-          await NotificationManager.sendNotification(
-            type: AppConstants.notificationCommentPost,
-            targetUserId: postOwnerId,
-            triggeredByUserId: triggeredByUserId,
-            postId: postId,
-            commentId: comment['id'],
-            message: comment['text'],
-          );
-        }
+      } else if (postOwnerId.isNotEmpty && postOwnerId != triggeredByUserId) {
+        await NotificationManager.sendNotification(
+          type: AppConstants.notificationCommentPost,
+          targetUserId: postOwnerId,
+          triggeredByUserId: triggeredByUserId,
+          postId: postId,
+          commentId: comment['id'] as String?,
+          message: comment['text'] as String?,
+        );
       }
 
-      final mentions = AppUtils.extractMentions(comment['text']);
+      final mentions = AppUtils.extractMentions(
+        (comment['text'] as String?) ?? '',
+      );
       for (final mention in mentions) {
         final mentionedUserQuery =
             await _firestore
                 .collection('users')
                 .where('userName', isEqualTo: mention)
+                .limit(1)
                 .get();
 
         if (mentionedUserQuery.docs.isNotEmpty) {
@@ -403,15 +447,15 @@ class CommentManager {
               targetUserId: mentionedUser.id,
               triggeredByUserId: triggeredByUserId,
               postId: postId,
-              commentId: comment['id'],
-              message: comment['text'],
+              commentId: comment['id'] as String?,
+              message: comment['text'] as String?,
             );
           }
         }
       }
     } catch (e) {
       if (kDebugMode) {
-        print('Error adding comment: $e');
+        debugPrint('Error adding comment: $e');
       }
       rethrow;
     }
@@ -426,13 +470,15 @@ class CommentManager {
         final replies = List<Map<String, dynamic>>.from(
           comment['replies'] ?? [],
         );
-        replies.insert(0, newReply); // Add at beginning for newest first
+        replies.insert(0, newReply);
         return {
           ...comment,
           'replies': replies,
-          'replyCount': (comment['replyCount'] ?? 0) + 1,
+          'replyCount': ((comment['replyCount'] as num?)?.toInt() ?? 0) + 1,
+          'isExpanded': true,
         };
-      } else if (comment['replies'] != null && comment['replies'].isNotEmpty) {
+      } else if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
         return {
           ...comment,
           'replies': _addReplyToComment(
@@ -451,7 +497,8 @@ class CommentManager {
   ) {
     for (final comment in comments) {
       if (comment['id'] == commentId) return comment;
-      if (comment['replies'] != null && comment['replies'].isNotEmpty) {
+      if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
         final found = _findCommentById(
           List<Map<String, dynamic>>.from(comment['replies']),
           commentId,
@@ -467,7 +514,7 @@ class CommentManager {
   }
 
   static int getNestedCommentCount(Map<String, dynamic> comment) {
-    int count = comment['replyCount'] ?? 0;
+    int count = (comment['replyCount'] as num?)?.toInt() ?? 0;
     final replies = List<Map<String, dynamic>>.from(comment['replies'] ?? []);
     for (final reply in replies) {
       count += getNestedCommentCount(reply);
@@ -483,8 +530,8 @@ class CommentManager {
     void addComments(List<Map<String, dynamic>> commentList, int currentDepth) {
       for (final comment in commentList) {
         flattened.add({...comment, 'displayDepth': currentDepth});
-        if (comment['replies'] != null &&
-            comment['replies'].isNotEmpty &&
+        if (comment['replies'] is List &&
+            (comment['replies'] as List).isNotEmpty &&
             comment['isExpanded'] == true) {
           addComments(
             List<Map<String, dynamic>>.from(comment['replies']),
@@ -508,133 +555,139 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final User? _currentUser = FirebaseAuth.instance.currentUser;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final _scaffoldKey = GlobalKey<ScaffoldMessengerState>();
+  User? get _currentUser => FirebaseAuth.instance.currentUser;
 
-  bool _isLoading = false;
+  bool _isNavigating = false;
   final ScrollController _scrollController = ScrollController();
   final Set<String> _expandedPosts = <String>{};
 
-  // Local state for likes to prevent screen refresh
-  final Map<String, bool> _localLikeStates = {};
-  final Map<String, int> _localLikeCounts = {};
-  int _postViewCount = 0;
+  int _postsLimit = AppConstants.maxPostsInitialLoad;
+  int _navigationCount = 0;
+  DateTime? _lastAdShown;
+  LifecycleEventHandler? _lifecycleHandler;
 
   @override
   void initState() {
     super.initState();
-    _initializeApp();
-    _setupNotificationListener();
-  }
-
-  void _showInterstitialIfNeeded() {
-    // Skip ads on web
-    if (kIsWeb) return;
-    _postViewCount++;
-    if (_postViewCount % 5 == 0) {
-      AdService.instance.showInterstitialAd();
+    _setupOnlineStatus();
+    _scrollController.addListener(_onScroll);
+    if (!kIsWeb) {
+      AdService.instance.preloadInterstitial();
     }
   }
 
-  Future<void> _initializeApp() async {
-    _setupOnlineStatus();
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 300) {
+      setState(() {
+        _postsLimit += AppConstants.postsPerPage;
+      });
+    }
+  }
+
+  void _maybeShowInterstitial() {
+    if (kIsWeb) return;
+    _navigationCount++;
+    if (_navigationCount % 4 != 0) return;
+
+    final now = DateTime.now();
+    if (_lastAdShown != null && now.difference(_lastAdShown!).inSeconds < 60) {
+      return;
+    }
+    _lastAdShown = now;
+    AdService.instance.showInterstitialAd();
   }
 
   void _setupOnlineStatus() {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      _firestore.collection('users').doc(user.uid).update({
-        'isOnline': true,
-        'lastSeen': DateTime.now(),
-      });
+    final user = _currentUser;
+    if (user == null) return;
 
-      WidgetsBinding.instance.addObserver(
-        LifecycleEventHandler(
-          resumeCallBack: () async {
-            await _firestore.collection('users').doc(user.uid).update({
-              'isOnline': true,
-              'lastSeen': DateTime.now(),
-            });
-          },
-          suspendCallBack: () async {
-            await _firestore.collection('users').doc(user.uid).update({
-              'isOnline': false,
-              'lastSeen': DateTime.now(),
-            });
-          },
-        ),
-      );
-    }
+    _updateOnlineFlag(user.uid, true);
+
+    _lifecycleHandler = LifecycleEventHandler(
+      resumeCallBack: () async {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) await _updateOnlineFlag(uid, true);
+      },
+      suspendCallBack: () async {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) await _updateOnlineFlag(uid, false);
+      },
+    );
+    WidgetsBinding.instance.addObserver(_lifecycleHandler!);
   }
 
-  void _setupNotificationListener() {
-    if (_currentUser == null) return;
-
-    _firestore
-        .collection('notifications')
-        .where('targetUserId', isEqualTo: _currentUser.uid)
-        .where('isRead', isEqualTo: false)
-        .snapshots()
-        .listen((snapshot) {
-          if (mounted) {
-            setState(() {});
-          }
-        });
+  Future<void> _updateOnlineFlag(String uid, bool online) async {
+    try {
+      await _firestore.collection('users').doc(uid).set({
+        'isOnline': online,
+        'lastSeen': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (_) {}
   }
 
   void _handleButtonAction(String routeName) {
-    if (_isLoading) return;
-
-    setState(() => _isLoading = true);
+    if (_isNavigating) return;
+    setState(() => _isNavigating = true);
     Future.delayed(AppConstants.buttonLoadingDelay, () {
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() => _isNavigating = false);
+        _maybeShowInterstitial();
         context.push(routeName);
       }
     });
   }
 
-  // Fixed like function - no screen refresh
   Future<void> _toggleLike(DocumentSnapshot post) async {
-    final postId = post.id;
+    final user = _currentUser;
+    if (user == null) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Please sign in to like posts.',
+          isError: true,
+        );
+      }
+      return;
+    }
 
-    // Immediate local update for better UX
-    final currentLiked =
-        _localLikeStates[postId] ??
-        List<String>.from(post['likedBy'] ?? []).contains(_currentUser?.uid);
-    final currentLikes = _localLikeCounts[postId] ?? post['likes'] ?? 0;
-
-    // Update local state only - no setState to prevent screen refresh
-    _localLikeStates[postId] = !currentLiked;
-    _localLikeCounts[postId] =
-        currentLiked ? currentLikes - 1 : currentLikes + 1;
+    final postRef = _firestore.collection('posts').doc(post.id);
+    String postOwnerId = '';
+    bool becameLiked = false;
 
     try {
-      final postRef = _firestore.collection('posts').doc(postId);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(postRef);
+        if (!snap.exists) return;
+        final data = snap.data() ?? {};
+        postOwnerId = (data['userId'] as String?) ?? '';
+        final likedBy = List<String>.from(data['likedBy'] ?? []);
+        int likes = (data['likes'] as num?)?.toInt() ?? 0;
 
-      await postRef.update({
-        'likedBy':
-            currentLiked
-                ? FieldValue.arrayRemove([_currentUser?.uid])
-                : FieldValue.arrayUnion([_currentUser?.uid]),
-        'likes': FieldValue.increment(currentLiked ? -1 : 1),
+        if (likedBy.contains(user.uid)) {
+          likedBy.remove(user.uid);
+          likes = (likes - 1).clamp(0, 999999999);
+          becameLiked = false;
+        } else {
+          likedBy.add(user.uid);
+          likes++;
+          becameLiked = true;
+        }
+
+        tx.update(postRef, {'likedBy': likedBy, 'likes': likes});
       });
 
-      // Send notification if liked (not if unliked)
-      if (!currentLiked && post['userId'] != _currentUser?.uid) {
+      if (becameLiked && postOwnerId.isNotEmpty && postOwnerId != user.uid) {
         await NotificationManager.sendNotification(
           type: AppConstants.notificationLikePost,
-          targetUserId: post['userId'],
-          triggeredByUserId: _currentUser!.uid,
-          postId: postId,
+          targetUserId: postOwnerId,
+          triggeredByUserId: user.uid,
+          postId: post.id,
         );
       }
     } catch (e) {
-      // Revert local changes on error
-      _localLikeStates[postId] = currentLiked;
-      _localLikeCounts[postId] = currentLikes;
-
       if (mounted) {
         AppUtils.showSnackBar(
           context,
@@ -646,6 +699,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _navigateToComments(String postId) {
+    _maybeShowInterstitial();
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -673,6 +727,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final buttonColor = color ?? Colors.blue;
 
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           decoration: BoxDecoration(
@@ -684,18 +739,18 @@ class _HomeScreenState extends State<HomeScreen> {
             shape: BoxShape.circle,
           ),
           child: IconButton(
-            icon: Icon(icon, size: 24),
+            icon: Icon(icon, size: 22),
             onPressed: () => _handleButtonAction(route),
             color: buttonColor.shade700,
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         Text(
           label,
           style: TextStyle(
-            fontSize: 10,
+            fontSize: 10.5,
             color: buttonColor.shade700,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],
@@ -703,18 +758,25 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildProfileButton() {
-    return FutureBuilder<DocumentSnapshot>(
-      future: _firestore.collection('users').doc(_currentUser?.uid).get(),
-      builder: (context, snapshot) {
-        String? profileImageUrl;
-        bool isOnline = false;
+    final uid = _currentUser?.uid;
+    if (uid == null) {
+      return _buildFeatureButton(
+        icon: Icons.person,
+        label: 'Profile',
+        route: '/profile',
+        color: Colors.blue,
+      );
+    }
 
-        if (snapshot.hasData && snapshot.data!.exists) {
-          profileImageUrl = snapshot.data!['profilePictureUrl'];
-          isOnline = snapshot.data!['isOnline'] ?? false;
-        }
+    return StreamBuilder<DocumentSnapshot>(
+      stream: _firestore.collection('users').doc(uid).snapshots(),
+      builder: (context, snapshot) {
+        final data = (snapshot.data?.data() as Map<String, dynamic>?) ?? {};
+        final profileImageUrl = (data['profilePictureUrl'] as String?) ?? '';
+        final isOnline = (data['isOnline'] as bool?) ?? false;
 
         return Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             GestureDetector(
               onTap: () => _handleButtonAction('/profile'),
@@ -736,11 +798,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       radius: 20,
                       backgroundColor: Colors.transparent,
                       backgroundImage:
-                          profileImageUrl != null
+                          profileImageUrl.isNotEmpty
                               ? CachedNetworkImageProvider(profileImageUrl)
                               : null,
                       child:
-                          profileImageUrl == null
+                          profileImageUrl.isEmpty
                               ? Icon(
                                 Icons.person,
                                 size: 24,
@@ -753,13 +815,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             Text(
               'Profile',
               style: TextStyle(
-                fontSize: 10,
+                fontSize: 10.5,
                 color: Colors.blue.shade700,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],
@@ -770,18 +832,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildOnlineIndicator() {
     return Positioned(
-      bottom: 0,
-      right: 0,
+      bottom: 1,
+      right: 1,
       child: Container(
-        width: 14,
-        height: 14,
+        width: 13,
+        height: 13,
         decoration: BoxDecoration(
           color: Colors.green,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 2),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(),
+              color: Colors.black.withValues(alpha: 0.2),
               blurRadius: 2,
               offset: const Offset(0, 1),
             ),
@@ -792,17 +854,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildInboxButton() {
+    final uid = _currentUser?.uid;
     return StreamBuilder<QuerySnapshot>(
       stream:
-          _firestore
-              .collection('notifications')
-              .where('targetUserId', isEqualTo: _currentUser?.uid)
-              .where('isRead', isEqualTo: false)
-              .snapshots(),
+          uid == null
+              ? null
+              : _firestore
+                  .collection('notifications')
+                  .where('targetUserId', isEqualTo: uid)
+                  .where('isRead', isEqualTo: false)
+                  .snapshots(),
       builder: (context, snapshot) {
         final unreadCount = snapshot.data?.docs.length ?? 0;
 
         return Stack(
+          clipBehavior: Clip.none,
           children: [
             _buildFeatureButton(
               icon: Icons.inbox,
@@ -822,14 +888,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     border: Border.all(color: Colors.white, width: 1.5),
                   ),
                   constraints: const BoxConstraints(
-                    minWidth: 16,
-                    minHeight: 16,
+                    minWidth: 18,
+                    minHeight: 18,
                   ),
                   child: Text(
                     unreadCount > 9 ? '9+' : unreadCount.toString(),
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 8,
+                      fontSize: 9,
                       fontWeight: FontWeight.bold,
                     ),
                     textAlign: TextAlign.center,
@@ -843,7 +909,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildFriendsButton() {
+    final uid = _currentUser?.uid;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           decoration: BoxDecoration(
@@ -855,8 +923,8 @@ class _HomeScreenState extends State<HomeScreen> {
             shape: BoxShape.circle,
             boxShadow: [
               BoxShadow(
-                color: Colors.purple.withValues(),
-                blurRadius: 4,
+                color: Colors.purple.withValues(alpha: 0.16),
+                blurRadius: 6,
                 offset: const Offset(0, 2),
               ),
             ],
@@ -865,24 +933,25 @@ class _HomeScreenState extends State<HomeScreen> {
             alignment: Alignment.center,
             children: [
               IconButton(
-                icon: const Icon(Icons.people_alt, size: 24),
+                icon: const Icon(Icons.people_alt, size: 22),
                 onPressed: () => _handleButtonAction('/friends'),
                 color: Colors.purple.shade700,
               ),
-              StreamBuilder<QuerySnapshot>(
-                stream:
-                    _firestore
-                        .collection('friendRequests')
-                        .where('receiverId', isEqualTo: _currentUser?.uid)
-                        .where('status', isEqualTo: 'pending')
-                        .snapshots(),
-                builder: (context, snapshot) {
-                  final requestCount = snapshot.data?.docs.length ?? 0;
+              if (uid != null)
+                StreamBuilder<QuerySnapshot>(
+                  stream:
+                      _firestore
+                          .collection('friendRequests')
+                          .where('receiverId', isEqualTo: uid)
+                          .where('status', isEqualTo: 'pending')
+                          .snapshots(),
+                  builder: (context, snapshot) {
+                    final requestCount = snapshot.data?.docs.length ?? 0;
+                    if (requestCount <= 0) return const SizedBox.shrink();
 
-                  if (requestCount > 0) {
                     return Positioned(
-                      top: 5,
-                      right: 5,
+                      top: 4,
+                      right: 4,
                       child: Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
@@ -905,20 +974,18 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     );
-                  }
-                  return const SizedBox.shrink();
-                },
-              ),
+                  },
+                ),
             ],
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         Text(
           'Friends',
           style: TextStyle(
-            fontSize: 10,
+            fontSize: 10.5,
             color: Colors.purple.shade700,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],
@@ -927,46 +994,46 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    if (_lifecycleHandler != null) {
+      WidgetsBinding.instance.removeObserver(_lifecycleHandler!);
+    }
+    _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
   }
 
-  // ============== WEB LAYOUT ==============
-
-  Widget _buildWebLayout() {
-    return ScaffoldMessenger(
-      key: _scaffoldKey,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              SizedBox(
-                width: 80,
-                child: ElevatedButton.icon(
-                  onPressed: () => _handleButtonAction('/feed'),
-                  icon: const Icon(Icons.article, size: 16),
-                  label: const Text('Posts', style: TextStyle(fontSize: 12)),
-                  style: ElevatedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: Colors.blue.shade700,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                  ),
-                ),
+  PreferredSizeWidget _buildAppBar() {
+    return AppBar(
+      automaticallyImplyLeading: false,
+      elevation: 1,
+      backgroundColor: Colors.white,
+      foregroundColor: Colors.black87,
+      titleSpacing: 12,
+      title: Row(
+        children: [
+          ElevatedButton.icon(
+            onPressed: () => _handleButtonAction('/feed'),
+            icon: const Icon(Icons.article, size: 16),
+            label: const Text('Posts', style: TextStyle(fontSize: 12)),
+            style: ElevatedButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: Colors.blue.shade700,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 34),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
               ),
-              const Row(
+            ),
+          ),
+          const Expanded(
+            child: Center(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     'Arina',
                     style: TextStyle(
-                      fontSize: 22,
+                      fontSize: 21,
                       fontWeight: FontWeight.bold,
                       color: Colors.deepPurple,
                     ),
@@ -974,49 +1041,52 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text(
                     'Cave',
                     style: TextStyle(
-                      fontSize: 22,
+                      fontSize: 21,
                       fontWeight: FontWeight.bold,
                       color: Colors.green,
                     ),
                   ),
                 ],
               ),
-              IconButton(
-                icon: const Icon(Icons.menu),
-                onPressed: () => _showMoreOptions(context),
-                tooltip: 'Menu',
-              ),
-            ],
+            ),
           ),
-          automaticallyImplyLeading: false,
-          elevation: 2,
-          backgroundColor: Colors.white,
-        ),
-        body: Row(
-          children: [
-            // Left Sidebar - Navigation
-            Container(
-              width: 200,
-              color: Colors.grey.shade50,
-              child: _buildWebSidebar(),
-            ),
-            // Main Content - Centered
-            Expanded(
-              child: Center(
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 900),
-                  child: _buildMainContent(),
-                ),
+          IconButton(
+            icon: const Icon(Icons.menu, color: Colors.black87),
+            onPressed: () => _showMoreOptions(context),
+            tooltip: 'Menu',
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============== WEB LAYOUT ==============
+  Widget _buildWebLayout() {
+    return Scaffold(
+      appBar: _buildAppBar(),
+      body: Row(
+        children: [
+          Container(
+            width: 210,
+            color: Colors.grey.shade50,
+            child: _buildWebSidebar(),
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 900),
+                child: _buildMainContent(),
               ),
             ),
-            // Right Sidebar - Friends/Online
-            Container(
-              width: 220,
-              color: Colors.grey.shade50,
-              child: _buildWebRightSidebar(),
-            ),
-          ],
-        ),
+          ),
+          const VerticalDivider(width: 1),
+          Container(
+            width: 230,
+            color: Colors.grey.shade50,
+            child: _buildWebRightSidebar(),
+          ),
+        ],
       ),
     );
   }
@@ -1047,12 +1117,12 @@ class _HomeScreenState extends State<HomeScreen> {
       leading: Icon(icon, size: 20, color: Colors.grey.shade700),
       title: Text(
         label,
-        style: TextStyle(color: Colors.grey.shade800, fontSize: 13),
+        style: TextStyle(color: Colors.grey.shade800, fontSize: 13.5),
       ),
       dense: true,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       onTap: () => _handleButtonAction(route),
       hoverColor: Colors.blue.shade50,
-      selectedTileColor: Colors.blue.shade100,
     );
   }
 
@@ -1061,201 +1131,108 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.all(12),
       children: [
         const Text(
-          'Online Friends',
+          'Online Users',
           style: TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.bold,
-            color: Colors.grey,
+            color: Colors.black87,
           ),
         ),
         const SizedBox(height: 8),
-        _buildWebOnlineUser('Denismarav', true),
-        _buildWebOnlineUser('maryagola', true),
-        _buildWebOnlineUser('John Doe', false),
-        const SizedBox(height: 16),
-        const Text(
-          'Recent Activity',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-            color: Colors.grey,
-          ),
+        StreamBuilder<QuerySnapshot>(
+          stream:
+              _firestore
+                  .collection('users')
+                  .where('isOnline', isEqualTo: true)
+                  .limit(8)
+                  .snapshots(),
+          builder: (context, snapshot) {
+            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              return Text(
+                'No users online right now',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              );
+            }
+            return Column(
+              children:
+                  snapshot.data!.docs.map((doc) {
+                    final data = doc.data() as Map<String, dynamic>? ?? {};
+                    final name =
+                        (data['fullName'] as String?) ??
+                        (data['firstName'] as String?) ??
+                        'User';
+                    final avatar = (data['profilePictureUrl'] as String?) ?? '';
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      onTap:
+                          () => context.push('/userProfile?userId=${doc.id}'),
+                      leading: Stack(
+                        children: [
+                          CircleAvatar(
+                            radius: 14,
+                            backgroundImage:
+                                avatar.isNotEmpty
+                                    ? CachedNetworkImageProvider(avatar)
+                                    : null,
+                            backgroundColor: Colors.blueGrey,
+                            child:
+                                avatar.isEmpty
+                                    ? Text(
+                                      name.isNotEmpty
+                                          ? name[0].toUpperCase()
+                                          : 'U',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                    : null,
+                          ),
+                          Positioned(
+                            bottom: 0,
+                            right: 0,
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: Colors.green,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      title: Text(
+                        name,
+                        style: const TextStyle(fontSize: 13),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }).toList(),
+            );
+          },
         ),
-        const SizedBox(height: 8),
-        _buildWebActivityItem('Denismarav liked a post'),
-        _buildWebActivityItem('maryagola commented on a post'),
-        _buildWebActivityItem('John Doe shared a post'),
       ],
     );
   }
 
-  Widget _buildWebOnlineUser(String name, bool isOnline) {
-    return ListTile(
-      leading: Stack(
-        children: [
-          const CircleAvatar(
-            radius: 12,
-            backgroundColor: Colors.blueGrey,
-            child: Icon(Icons.person, size: 12, color: Colors.white),
-          ),
-          if (isOnline)
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                width: 8,
-                height: 8,
-                decoration: const BoxDecoration(
-                  color: Colors.green,
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ),
-        ],
-      ),
-      title: Text(
-        name,
-        style: const TextStyle(fontSize: 13, color: Colors.grey),
-      ),
-      dense: true,
-    );
-  }
-
-  Widget _buildWebActivityItem(String text) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Text(
-        text,
-        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-      ),
-    );
-  }
-
   // ============== MOBILE LAYOUT ==============
-
   Widget _buildMobileLayout() {
-    return ScaffoldMessenger(
-      key: _scaffoldKey,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              SizedBox(
-                width: 80,
-                child: ElevatedButton.icon(
-                  onPressed: () => _handleButtonAction('/feed'),
-                  icon: const Icon(Icons.article, size: 16),
-                  label: const Text('Posts', style: TextStyle(fontSize: 12)),
-                  style: ElevatedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: Colors.blue.shade700,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                  ),
-                ),
-              ),
-              const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Arina',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
-                    ),
-                  ),
-                  Text(
-                    'Cave',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.green,
-                    ),
-                  ),
-                ],
-              ),
-              IconButton(
-                icon: const Icon(Icons.menu),
-                onPressed: () => _showMoreOptions(context),
-                tooltip: 'Menu',
-              ),
-            ],
-          ),
-          automaticallyImplyLeading: false,
-          elevation: 2,
-          backgroundColor: Colors.white,
-        ),
-        body: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  _buildFriendsButton(),
-                  _buildFeatureButton(
-                    icon: Icons.message,
-                    label: 'Messages',
-                    route: '/messages',
-                    color: Colors.blue,
-                  ),
-                  _buildFeatureButton(
-                    icon: Icons.online_prediction,
-                    label: 'Online',
-                    route: '/online',
-                    color: Colors.green,
-                  ),
-                  _buildInboxButton(),
-                  _buildProfileButton(),
-                ],
-              ),
-            ),
-            const Divider(thickness: 1, height: 1),
-            Expanded(
-              child: Stack(
-                children: [
-                  _PostsStreamBuilder(
-                    scrollController: _scrollController,
-                    expandedPosts: _expandedPosts,
-                    onToggleExpansion: _togglePostExpansion,
-                    onLike: _toggleLike,
-                    onComment: _navigateToComments,
-                    onDelete: _handleDeletePost,
-                    localLikeStates: _localLikeStates,
-                    localLikeCounts: _localLikeCounts,
-                    onPostViewed: _showInterstitialIfNeeded,
-                  ),
-                  // Only show AdBanner on mobile
-                  if (!kIsWeb)
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: const AdBanner(),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+    return Scaffold(
+      appBar: _buildAppBar(),
+      body: SafeArea(child: _buildMainContent()),
     );
   }
 
   // ============== MAIN CONTENT (Shared) ==============
-
   Widget _buildMainContent() {
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        Container(
+          color: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
@@ -1279,44 +1256,26 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const Divider(thickness: 1, height: 1),
         Expanded(
-          child: Stack(
-            children: [
-              _PostsStreamBuilder(
-                scrollController: _scrollController,
-                expandedPosts: _expandedPosts,
-                onToggleExpansion: _togglePostExpansion,
-                onLike: _toggleLike,
-                onComment: _navigateToComments,
-                onDelete: _handleDeletePost,
-                localLikeStates: _localLikeStates,
-                localLikeCounts: _localLikeCounts,
-                onPostViewed: _showInterstitialIfNeeded,
-              ),
-              // Only show AdBanner on mobile
-              if (!kIsWeb)
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: const AdBanner(),
-                ),
-            ],
+          child: _PostsStreamBuilder(
+            scrollController: _scrollController,
+            postsLimit: _postsLimit,
+            expandedPosts: _expandedPosts,
+            onToggleExpansion: _togglePostExpansion,
+            onLike: _toggleLike,
+            onComment: _navigateToComments,
+            onDelete: _handleDeletePost,
           ),
         ),
+        if (!kIsWeb) const AdBanner(),
       ],
     );
   }
 
-  // ============== BUILD METHOD ==============
-
   @override
   Widget build(BuildContext context) {
-    // Web layout with sidebar
     if (kIsWeb) {
       return _buildWebLayout();
     }
-
-    // Mobile layout (your existing code)
     return _buildMobileLayout();
   }
 
@@ -1332,18 +1291,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder:
-          (context) => AlertDialog(
+          (ctx) => AlertDialog(
             title: const Text('Delete Post'),
             content: const Text(
               'Are you sure you want to delete this post? This action cannot be undone.',
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context, false),
+                onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('Cancel'),
               ),
               TextButton(
-                onPressed: () => Navigator.pop(context, true),
+                onPressed: () => Navigator.pop(ctx, true),
                 child: const Text(
                   'Delete',
                   style: TextStyle(color: Colors.red),
@@ -1379,25 +1338,21 @@ class _HomeScreenState extends State<HomeScreen> {
 // Enhanced Posts Stream Builder
 class _PostsStreamBuilder extends StatefulWidget {
   final ScrollController scrollController;
+  final int postsLimit;
   final Set<String> expandedPosts;
   final Function(String) onToggleExpansion;
-  final Function(DocumentSnapshot) onLike;
+  final Future<void> Function(DocumentSnapshot) onLike;
   final Function(String) onComment;
   final Function(BuildContext, DocumentSnapshot) onDelete;
-  final Map<String, bool> localLikeStates;
-  final Map<String, int> localLikeCounts;
-  final VoidCallback? onPostViewed;
 
   const _PostsStreamBuilder({
     required this.scrollController,
+    required this.postsLimit,
     required this.expandedPosts,
     required this.onToggleExpansion,
     required this.onLike,
     required this.onComment,
     required this.onDelete,
-    required this.localLikeStates,
-    required this.localLikeCounts,
-    this.onPostViewed,
   });
 
   @override
@@ -1410,12 +1365,15 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('posts')
-          .orderBy('timestamp', descending: true)
-          .snapshots(),
+      stream:
+          FirebaseFirestore.instance
+              .collection('posts')
+              .orderBy('timestamp', descending: true)
+              .limit(widget.postsLimit)
+              .snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return _buildShimmerLoader();
         }
 
@@ -1432,66 +1390,63 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
         final posts = snapshot.data!.docs;
 
         return RefreshIndicator(
-  onRefresh: () async {
-    setState(() {});
-  },
-  child: Container(
-    color: Colors.black, //  background for the entire posts area
-    child: ListView.builder(
-      controller: widget.scrollController,
-      padding: const EdgeInsets.only(bottom: 80),
-      itemCount: posts.length,
-      itemBuilder: (context, index) {
-        final post = posts[index];
-        
-          // Trigger interstitial callback
-                if (widget.onPostViewed != null) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    widget.onPostViewed!();
-                  });
-                }
-        final postId = post.id;
+          onRefresh: () async {
+            setState(() {});
+          },
+          child: Container(
+            color: const Color(0xFF0F1117),
+            child: ListView.builder(
+              controller: widget.scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.only(top: 6, bottom: 20),
+              itemCount: posts.length,
+              itemBuilder: (context, index) {
+                final post = posts[index];
+                final data = (post.data() as Map<String, dynamic>?) ?? {};
+                final likedBy = List<String>.from(data['likedBy'] ?? []);
+                final isLiked =
+                    _currentUser != null && likedBy.contains(_currentUser?.uid);
+                final likes = (data['likes'] as num?)?.toInt() ?? 0;
+                final comments = List<Map<String, dynamic>>.from(
+                  data['comments'] ?? [],
+                );
+                final topLevelCommentsCount =
+                    CommentManager.getTopLevelCommentCount(comments);
+                final isCurrentUser =
+                    _currentUser != null && data['userId'] == _currentUser?.uid;
+                final isExpanded = widget.expandedPosts.contains(post.id);
 
-        // Use local state if available, otherwise use post data
-        final isLiked = widget.localLikeStates[postId] ?? 
-            List<String>.from(post['likedBy'] ?? []).contains(_currentUser?.uid);
-        final likes = widget.localLikeCounts[postId] ?? post['likes'] ?? 0;
-        
-        final comments = List<Map<String, dynamic>>.from(
-          post['comments'] ?? [],
-        );
-        final topLevelCommentsCount = 
-            CommentManager.getTopLevelCommentCount(comments);
-        final isCurrentUser = post['userId'] == _currentUser?.uid;
-        final isExpanded = widget.expandedPosts.contains(post.id);
-
-        return Container(
-          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), // Reduced margin to show more blue
-          child: _PostCard(
-            post: post,
-            isLiked: isLiked,
-            likes: likes,
-            commentsCount: topLevelCommentsCount,
-            isCurrentUser: isCurrentUser,
-            isExpanded: isExpanded,
-            onToggleExpansion: () => widget.onToggleExpansion(post.id),
-            onLike: () => widget.onLike(post),
-            onComment: () => widget.onComment(post.id),
-            onDelete: () => widget.onDelete(context, post),
+                return Container(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  child: _PostCard(
+                    key: ValueKey(post.id),
+                    post: post,
+                    isLiked: isLiked,
+                    likes: likes,
+                    commentsCount: topLevelCommentsCount,
+                    isCurrentUser: isCurrentUser,
+                    isExpanded: isExpanded,
+                    onToggleExpansion: () => widget.onToggleExpansion(post.id),
+                    onLike: () => widget.onLike(post),
+                    onComment: () => widget.onComment(post.id),
+                    onDelete: () => widget.onDelete(context, post),
+                  ),
+                );
+              },
+            ),
           ),
         );
-      }
-    ),
-  ),
-);
       },
     );
   }
 
   Widget _buildShimmerLoader() {
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: 5,
+      padding: const EdgeInsets.all(16),
+      itemCount: 4,
       itemBuilder: (context, index) {
         return Shimmer.fromColors(
           baseColor: Colors.grey[300]!,
@@ -1516,7 +1471,7 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
                               height: 16,
                               color: Colors.white,
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 6),
                             Container(
                               width: 100,
                               height: 12,
@@ -1528,12 +1483,6 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    height: 14,
-                    color: Colors.white,
-                  ),
-                  const SizedBox(height: 8),
                   Container(
                     width: double.infinity,
                     height: 14,
@@ -1553,7 +1502,7 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
   Widget _buildErrorWidget(String message) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(24.0),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -1566,9 +1515,7 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
             ),
             const SizedBox(height: 16),
             ElevatedButton(
-              onPressed: () {
-                setState(() {});
-              },
+              onPressed: () => setState(() {}),
               child: const Text('Try Again'),
             ),
           ],
@@ -1578,28 +1525,31 @@ class _PostsStreamBuilderState extends State<_PostsStreamBuilder> {
   }
 
   Widget _buildEmptyState() {
-    return const Center(
-      child: Padding(
-        padding: EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.feed, size: 64, color: Colors.grey),
-            SizedBox(height: 16),
-            Text(
-              'Loading posts .\nTap "Feed" to create your first post!',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 16, color: Colors.grey),
-            ),
-          ],
+    return Container(
+      color: const Color(0xFF0F1117),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.feed_outlined, size: 64, color: Colors.grey),
+              const SizedBox(height: 16),
+              const Text(
+                'No posts yet.\nTap "Posts" to create your first post!',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16, color: Colors.white70),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-// Post Header Component
-class _PostHeader extends StatelessWidget {
+// Post Header Component (cached single user lookup)
+class _PostHeader extends StatefulWidget {
   final DocumentSnapshot post;
   final bool isCurrentUser;
   final VoidCallback onDelete;
@@ -1611,97 +1561,118 @@ class _PostHeader extends StatelessWidget {
   });
 
   @override
-Widget build(BuildContext context) {
-  return Row(
-    children: [
-      FutureBuilder<DocumentSnapshot>(
-        future: FirebaseFirestore.instance
-            .collection('users')
-            .doc(post['userId'])
-            .get(),
-        builder: (context, userSnapshot) {
-          String? profileImageUrl;
-          String userName = 'Anonymous';
+  State<_PostHeader> createState() => _PostHeaderState();
+}
 
-          if (userSnapshot.hasData && userSnapshot.data!.exists) {
-            final userData = userSnapshot.data!;
-            profileImageUrl = userData['profilePictureUrl'];
-            userName = userData['firstName'] ??
-                userData['email']?.toString().split('@')[0] ??
-                'Anonymous';
-          }
+class _PostHeaderState extends State<_PostHeader> {
+  Map<String, dynamic> _userData = {};
 
-          return GestureDetector(
-            onTap: () {
-              context.push('/userProfile?userId=${post['userId']}');
-            },
-            child: CircleAvatar(
-              radius: 20,
-              backgroundColor: Colors.blue.shade100,
-              backgroundImage: profileImageUrl != null
-                  ? CachedNetworkImageProvider(profileImageUrl)
-                  : null,
-              child: profileImageUrl == null
-                  ? Text(
-                      userName[0].toUpperCase(),
+  Map<String, dynamic> get _postData =>
+      (widget.post.data() as Map<String, dynamic>?) ?? {};
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchUser();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PostHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldUid = (oldWidget.post.data() as Map<String, dynamic>?)?['userId'];
+    final newUid = _postData['userId'];
+    if (oldUid != newUid) {
+      _fetchUser();
+    }
+  }
+
+  Future<void> _fetchUser() async {
+    final userId = (_postData['userId'] as String?) ?? '';
+    if (userId.isEmpty) return;
+    try {
+      final doc =
+          await FirebaseFirestore.instance
+              .collection('users')
+              .doc(userId)
+              .get();
+      if (doc.exists && doc.data() != null && mounted) {
+        setState(() => _userData = doc.data()!);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final userId = (_postData['userId'] as String?) ?? '';
+    final profileImageUrl = (_userData['profilePictureUrl'] as String?) ?? '';
+    final userName =
+        (_userData['fullName'] as String?) ??
+        (_userData['firstName'] as String?) ??
+        (_postData['userName'] as String?) ??
+        (_userData['email']?.toString().split('@')[0]) ??
+        'Anonymous';
+    final timestamp = _postData['timestamp'] as Timestamp?;
+
+    void openProfile() {
+      if (userId.isNotEmpty) {
+        context.push('/userProfile?userId=$userId');
+      }
+    }
+
+    return Row(
+      children: [
+        GestureDetector(
+          onTap: openProfile,
+          child: CircleAvatar(
+            radius: 20,
+            backgroundColor: Colors.blue.shade100,
+            backgroundImage:
+                profileImageUrl.isNotEmpty
+                    ? CachedNetworkImageProvider(profileImageUrl)
+                    : null,
+            child:
+                profileImageUrl.isEmpty
+                    ? Text(
+                      userName.isNotEmpty ? userName[0].toUpperCase() : 'A',
                       style: const TextStyle(
                         color: Colors.blue,
                         fontWeight: FontWeight.bold,
                       ),
                     )
-                  : null,
-            ),
-          );
-        },
-      ),
-      const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              FutureBuilder<DocumentSnapshot>(
-                future:
-                    FirebaseFirestore.instance
-                        .collection('users')
-                        .doc(post['userId'])
-                        .get(),
-                builder: (context, userSnapshot) {
-                  String userName = 'Anonymous';
-                  if (userSnapshot.hasData && userSnapshot.data!.exists) {
-                    final userData = userSnapshot.data!;
-                    userName =
-                        userData['fullName'] ??
-                        userData['email']?.toString().split('@')[0] ??
-                        'Anonymous';
-                  }
-                  return Text(
-                    userName,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  );
-                },
-              ),
-              Text(
-                post['timestamp'] != null
-                    ? AppUtils.formatTimeAgo(post['timestamp'] as Timestamp)
-                    : '',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-            ],
+                    : null,
           ),
         ),
-
-        if (isCurrentUser)
+        const SizedBox(width: 12),
+        Expanded(
+          child: GestureDetector(
+            onTap: openProfile,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  userName,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15.5,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  timestamp != null
+                      ? AppUtils.formatTimeAgo(timestamp)
+                      : 'Just now',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (widget.isCurrentUser)
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
             onSelected: (value) {
-              if (value == 'delete') {
-                onDelete();
-              }
+              if (value == 'delete') widget.onDelete();
             },
             itemBuilder:
                 (context) => [
@@ -1711,7 +1682,10 @@ Widget build(BuildContext context) {
                       children: [
                         Icon(Icons.delete, color: Colors.red),
                         SizedBox(width: 8),
-                        Text('Delete Post'),
+                        Text(
+                          'Delete Post',
+                          style: TextStyle(color: Colors.red),
+                        ),
                       ],
                     ),
                   ),
@@ -1747,46 +1721,50 @@ class _PostActions extends StatelessWidget {
         IconButton(
           icon: Icon(
             isLiked ? Icons.favorite : Icons.favorite_border,
-            color: isLiked ? Colors.red : Colors.grey,
+            color: isLiked ? Colors.red : Colors.grey[700],
           ),
           onPressed: onLike,
         ),
         Text(
           _formatCount(likes),
           style: TextStyle(
-            color: isLiked ? Colors.red : Colors.grey,
+            color: isLiked ? Colors.red : Colors.grey[700],
             fontWeight: FontWeight.w500,
           ),
         ),
         const SizedBox(width: 16),
         IconButton(
-          icon: const Icon(Icons.comment),
+          icon: Icon(Icons.comment_outlined, color: Colors.grey[700]),
           onPressed: onComment,
-          color: Colors.grey,
         ),
         Text(
           _formatCount(commentsCount),
-          style: const TextStyle(
-            color: Colors.grey,
+          style: TextStyle(
+            color: Colors.grey[700],
             fontWeight: FontWeight.w500,
           ),
         ),
         const Spacer(),
         IconButton(
-  icon: const Icon(Icons.share),
-  onPressed: () async {
-    try {
-      final shareLink = 'https://maarav1.github.io/post/$postId';
-      await Clipboard.setData(ClipboardData(text: shareLink));
-      await SharePlus.instance.share('Check out this post: $shareLink' as ShareParams);
-    } catch (e) {
-      if (kDebugMode) {
-        print('Error sharing post: $e');
-      }
-    }
-  },
-  color: Colors.grey,
-),
+          icon: Icon(Icons.share_outlined, color: Colors.grey[700]),
+          onPressed: () async {
+            try {
+              final shareLink = 'https://maarav1.github.io/post/$postId';
+              await Clipboard.setData(ClipboardData(text: shareLink));
+              await SharePlus.instance.share(
+                ShareParams(text: 'Check out this post: $shareLink'),
+              );
+            } catch (e) {
+              if (context.mounted) {
+                AppUtils.showSnackBar(
+                  context,
+                  'Could not share post',
+                  isError: true,
+                );
+              }
+            }
+          },
+        ),
       ],
     );
   }
@@ -1798,7 +1776,7 @@ class _PostActions extends StatelessWidget {
   }
 }
 
-class _PostCard extends StatelessWidget {
+class _PostCard extends StatefulWidget {
   final DocumentSnapshot post;
   final bool isLiked;
   final int likes;
@@ -1806,11 +1784,12 @@ class _PostCard extends StatelessWidget {
   final bool isCurrentUser;
   final bool isExpanded;
   final VoidCallback onToggleExpansion;
-  final VoidCallback onLike;
+  final Future<void> Function() onLike;
   final VoidCallback onComment;
   final VoidCallback onDelete;
 
   const _PostCard({
+    super.key,
     required this.post,
     required this.isLiked,
     required this.likes,
@@ -1824,96 +1803,180 @@ class _PostCard extends StatelessWidget {
   });
 
   @override
+  State<_PostCard> createState() => _PostCardState();
+}
+
+class _PostCardState extends State<_PostCard> {
+  late bool _localLiked;
+  late int _localLikes;
+
+  @override
+  void initState() {
+    super.initState();
+    _localLiked = widget.isLiked;
+    _localLikes = widget.likes;
+  }
+
+  @override
+  void didUpdateWidget(covariant _PostCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isLiked != widget.isLiked ||
+        oldWidget.likes != widget.likes) {
+      _localLiked = widget.isLiked;
+      _localLikes = widget.likes;
+    }
+  }
+
+  Future<void> _handleLikeTap() async {
+    final prevLiked = _localLiked;
+    final prevLikes = _localLikes;
+    setState(() {
+      _localLiked = !prevLiked;
+      _localLikes =
+          prevLiked ? (prevLikes - 1).clamp(0, 999999999) : prevLikes + 1;
+    });
+    HapticFeedback.selectionClick();
+    await widget.onLike();
+  }
+
+  void _openFullImage(BuildContext context, String imageUrl) {
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.92),
+      builder:
+          (ctx) => Dialog.fullscreen(
+            backgroundColor: Colors.transparent,
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4.0,
+                    child: CachedNetworkImage(
+                      imageUrl: imageUrl,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 16,
+                  right: 16,
+                  child: SafeArea(
+                    child: IconButton(
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final content = post['content'] ?? '';
-    final shouldShowReadMore = content.length > 150 && !isExpanded;
-    final imageUrl = post['imageUrl'] as String?;
+    final data = (widget.post.data() as Map<String, dynamic>?) ?? {};
+    final content = (data['content'] as String?) ?? '';
+    final shouldShowReadMore = content.length > 150 && !widget.isExpanded;
+    final imageUrl = (data['imageUrl'] as String?) ?? '';
 
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 0),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       elevation: 2,
       child: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(14.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _PostHeader(
-              post: post,
-              isCurrentUser: isCurrentUser,
-              onDelete: onDelete,
+              post: widget.post,
+              isCurrentUser: widget.isCurrentUser,
+              onDelete: widget.onDelete,
             ),
-            const SizedBox(height: 16),
-            
-            // Text content - NOW WITH CLICKABLE LINKS
+            const SizedBox(height: 12),
             if (content.isNotEmpty)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  LinkableText(
-                    text: isExpanded
-                        ? content
-                        : content.substring(
-                            0,
-                            shouldShowReadMore ? 150 : content.length,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LinkableText(
+                      text:
+                          widget.isExpanded
+                              ? content
+                              : content.substring(
+                                0,
+                                shouldShowReadMore ? 150 : content.length,
+                              ),
+                    ),
+                    if (shouldShowReadMore)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: GestureDetector(
+                          onTap: widget.onToggleExpansion,
+                          child: Text(
+                            'Read more',
+                            style: TextStyle(
+                              color: Colors.blue.shade700,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                  ),
-                  if (shouldShowReadMore)
-                    GestureDetector(
-                      onTap: onToggleExpansion,
-                      child: Text(
-                        'Read more',
-                        style: TextStyle(
-                          color: Colors.blue.shade600,
-                          fontWeight: FontWeight.w500,
                         ),
                       ),
-                    ),
-                  const SizedBox(height: 16),
-                ],
+                  ],
+                ),
               ),
-            
-            // Image - only show if URL exists and is not empty
-            if (imageUrl != null && imageUrl.isNotEmpty)
+            if (imageUrl.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: CachedNetworkImage(
-                    imageUrl: imageUrl,
-                    placeholder: (context, url) => Container(
-                      height: 400,
-                      color: Colors.grey[200],
-                      child: const Center(
-                        child: CircularProgressIndicator(),
-                      ),
+                padding: const EdgeInsets.only(bottom: 12),
+                child: GestureDetector(
+                  onTap: () => _openFullImage(context, imageUrl),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: CachedNetworkImage(
+                      imageUrl: imageUrl,
+                      placeholder:
+                          (context, url) => Container(
+                            height: 320,
+                            color: Colors.grey[200],
+                            child: const Center(
+                              child: CircularProgressIndicator(),
+                            ),
+                          ),
+                      errorWidget:
+                          (context, url, error) => Container(
+                            height: 220,
+                            color: Colors.grey[200],
+                            child: const Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.broken_image, color: Colors.grey),
+                                SizedBox(height: 8),
+                                Text('Failed to load image'),
+                              ],
+                            ),
+                          ),
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: 340,
                     ),
-                    errorWidget: (context, url, error) => Container(
-                      height: 400,
-                      color: Colors.grey[200],
-                      child: const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.error, color: Colors.grey),
-                          SizedBox(height: 8),
-                          Text('Failed to load image'),
-                        ],
-                      ),
-                    ),
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                    height: 400,
                   ),
                 ),
               ),
-            
+            const Divider(height: 1),
             _PostActions(
-              isLiked: isLiked,
-              likes: likes,
-              commentsCount: commentsCount,
-              onLike: onLike,
-              onComment: onComment,
-              postId: post.id,
+              isLiked: _localLiked,
+              likes: _localLikes,
+              commentsCount: widget.commentsCount,
+              onLike: _handleLikeTap,
+              onComment: widget.onComment,
+              postId: widget.post.id,
             ),
           ],
         ),
@@ -1922,7 +1985,7 @@ class _PostCard extends StatelessWidget {
   }
 }
 
-// Home Comments Screen (Full Page) - UNCHANGED
+// Home Comments Screen (Full Page)
 class HomeCommentsScreen extends StatefulWidget {
   final String postId;
 
@@ -1934,169 +1997,186 @@ class HomeCommentsScreen extends StatefulWidget {
 
 class _HomeCommentsScreenState extends State<HomeCommentsScreen> {
   final TextEditingController _commentController = TextEditingController();
-  final User? _currentUser = FirebaseAuth.instance.currentUser;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FocusNode _commentFocusNode = FocusNode();
   bool _isSubmitting = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // Don't auto-focus keyboard on init
-  }
+  User? get _currentUser => FirebaseAuth.instance.currentUser;
 
   Future<void> _addComment() async {
-  if (_commentController.text.trim().isEmpty || _currentUser == null) return;
+    final user = _currentUser;
+    final text = _commentController.text.trim();
+    if (text.isEmpty || _isSubmitting) return;
+    if (user == null) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Please sign in to comment.',
+          isError: true,
+        );
+      }
+      return;
+    }
 
-  if (AppUtils.isTextTooLong(
-    _commentController.text,
-    AppConstants.maxCommentLength,
-  )) {
-    // Check mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(
-        context,
-        'Comment is too long. Maximum ${AppConstants.maxCommentLength} characters allowed.',
-        isError: true,
+    if (AppUtils.isTextTooLong(text, AppConstants.maxCommentLength)) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Comment is too long. Maximum ${AppConstants.maxCommentLength} characters allowed.',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+
+    try {
+      final userDoc = await _firestore.collection('users').doc(user.uid).get();
+      final userData = userDoc.data() ?? {};
+      final String profilePictureUrl =
+          (userData['profilePictureUrl'] as String?) ?? '';
+      final String fullName =
+          (userData['fullName'] as String?) ??
+          user.displayName ??
+          user.email?.split('@')[0] ??
+          'User';
+
+      final comment = CommentManager.createComment(
+        text: text,
+        userId: user.uid,
+        userName: fullName,
+        userEmail: user.email ?? '',
+        profilePictureUrl: profilePictureUrl,
       );
-    }
-    return;
-  }
 
-  setState(() => _isSubmitting = true);
-
-  try {
-    final userDoc =
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(_currentUser.uid)
-            .get();
-
-    final String profilePictureUrl =
-        userDoc.data()?['profilePictureUrl'] ?? '';
-    final String fullName =
-        userDoc.data()?['fullName'] ??
-        _currentUser.email?.split('@')[0] ??
-        'Unknown User';
-
-    final comment = CommentManager.createComment(
-      text: _commentController.text.trim(),
-      userId: _currentUser.uid,
-      userName: fullName,
-      userEmail: _currentUser.email ?? '',
-      profilePictureUrl: profilePictureUrl,
-    );
-
-    await CommentManager.addCommentToPost(
-      postId: widget.postId,
-      comment: comment,
-      triggeredByUserId: _currentUser.uid,
-    );
-
-    _commentController.clear();
-    
-    // Check mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(context, 'Comment added!');
-    }
-  } catch (e) {
-    // Check mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(
-        context,
-        AppConstants.errorAddComment,
-        isError: true,
+      await CommentManager.addCommentToPost(
+        postId: widget.postId,
+        comment: comment,
+        triggeredByUserId: user.uid,
       );
-    }
-  } finally {
-    // Check mounted before using setState
-    if (mounted) {
-      setState(() => _isSubmitting = false);
-    }
-  }
-}
 
-  Future<void> _toggleCommentExpansion(Map<String, dynamic> comment) async {
-  try {
-    final newExpansionState = !(comment['isExpanded'] ?? false);
-    await CommentManager.updateCommentExpansion(
-      postId: widget.postId,
-      commentId: comment['id'],
-      isExpanded: newExpansionState,
-    );
-  } catch (e) {
-    // Check if mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(
-        context,
-        'Failed to toggle replies',
-        isError: true,
-      );
-    }
-  }
-}
-
-  Future<void> _toggleCommentLike(Map<String, dynamic> comment) async {
-  try {
-    final postRef = _firestore.collection('posts').doc(widget.postId);
-    final likedBy = List<String>.from(comment['likedBy'] ?? []);
-    final isLiked = likedBy.contains(_currentUser?.uid);
-
-    final updatedComment = Map<String, dynamic>.from(comment);
-    final currentLikedBy = List<String>.from(comment['likedBy'] ?? []);
-
-    if (isLiked) {
-      currentLikedBy.remove(_currentUser?.uid);
-    } else {
-      if (_currentUser?.uid != null) {
-        currentLikedBy.add(_currentUser!.uid);
+      _commentController.clear();
+      if (mounted) {
+        AppUtils.showSnackBar(context, 'Comment added!');
+      }
+    } catch (e) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          AppConstants.errorAddComment,
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
       }
     }
+  }
 
-    updatedComment['likedBy'] = currentLikedBy;
-    updatedComment['likes'] = isLiked ? (comment['likes'] ?? 1) - 1 : (comment['likes'] ?? 0) + 1;
-
-    final postDoc = await postRef.get();
-    final currentComments = List<Map<String, dynamic>>.from(
-      postDoc['comments'] ?? [],
-    );
-
-    final updatedComments = _updateCommentInTree(currentComments, updatedComment);
-    await postRef.update({'comments': updatedComments});
-
-    if (!isLiked && comment['userId'] != _currentUser?.uid) {
-      await NotificationManager.sendNotification(
-        type: AppConstants.notificationLikeComment,
-        targetUserId: comment['userId'],
-        triggeredByUserId: _currentUser!.uid,
+  Future<void> _toggleCommentExpansion(Map<String, dynamic> comment) async {
+    try {
+      final newExpansionState = !(comment['isExpanded'] == true);
+      await CommentManager.updateCommentExpansion(
         postId: widget.postId,
-        commentId: comment['id'],
+        commentId: comment['id'] as String,
+        isExpanded: newExpansionState,
       );
-    }
-  } catch (e) {
-    // Check if mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(
-        context,
-        AppConstants.errorLikeComment,
-        isError: true,
-      );
+    } catch (e) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Failed to toggle replies',
+          isError: true,
+        );
+      }
     }
   }
-}
-  List<Map<String, dynamic>> _updateCommentInTree(
+
+  Future<void> _toggleCommentLike(Map<String, dynamic> comment) async {
+    final user = _currentUser;
+    if (user == null) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Please sign in to like comments.',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    try {
+      final postRef = _firestore.collection('posts').doc(widget.postId);
+      bool becameLiked = false;
+
+      await _firestore.runTransaction((tx) async {
+        final postDoc = await tx.get(postRef);
+        if (!postDoc.exists) return;
+        final currentComments = List<Map<String, dynamic>>.from(
+          (postDoc.data() ?? {})['comments'] ?? [],
+        );
+
+        final updatedComments = _toggleLikeInTree(
+          currentComments,
+          comment['id'],
+          user.uid,
+          (liked) => becameLiked = liked,
+        );
+        tx.update(postRef, {'comments': updatedComments});
+      });
+
+      final targetUid = (comment['userId'] as String?) ?? '';
+      if (becameLiked && targetUid.isNotEmpty && targetUid != user.uid) {
+        await NotificationManager.sendNotification(
+          type: AppConstants.notificationLikeComment,
+          targetUserId: targetUid,
+          triggeredByUserId: user.uid,
+          postId: widget.postId,
+          commentId: comment['id'] as String?,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          AppConstants.errorLikeComment,
+          isError: true,
+        );
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> _toggleLikeInTree(
     List<Map<String, dynamic>> comments,
-    Map<String, dynamic> updatedComment,
+    dynamic targetId,
+    String uid,
+    void Function(bool) onResult,
   ) {
     return comments.map((comment) {
-      if (comment['id'] == updatedComment['id']) {
-        return updatedComment;
-      } else if (comment['replies'] != null) {
+      if (comment['id'] == targetId) {
+        final likedBy = List<String>.from(comment['likedBy'] ?? []);
+        int likes = (comment['likes'] as num?)?.toInt() ?? 0;
+        if (likedBy.contains(uid)) {
+          likedBy.remove(uid);
+          likes = (likes - 1).clamp(0, 999999999);
+          onResult(false);
+        } else {
+          likedBy.add(uid);
+          likes++;
+          onResult(true);
+        }
+        return {...comment, 'likedBy': likedBy, 'likes': likes};
+      } else if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
         return {
           ...comment,
-          'replies': _updateCommentInTree(
+          'replies': _toggleLikeInTree(
             List<Map<String, dynamic>>.from(comment['replies']),
-            updatedComment,
+            targetId,
+            uid,
+            onResult,
           ),
         };
       }
@@ -2108,10 +2188,9 @@ class _HomeCommentsScreenState extends State<HomeCommentsScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => HomeReplyScreen(
-          postId: widget.postId,
-          parentComment: comment,
-        ),
+        builder:
+            (context) =>
+                HomeReplyScreen(postId: widget.postId, parentComment: comment),
       ),
     );
   }
@@ -2129,163 +2208,205 @@ class _HomeCommentsScreenState extends State<HomeCommentsScreen> {
       appBar: AppBar(
         title: const Text('Comments'),
         backgroundColor: Colors.white,
+        foregroundColor: Colors.black87,
         elevation: 1,
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: StreamBuilder<DocumentSnapshot>(
-              stream:
-                  FirebaseFirestore.instance
-                      .collection('posts')
-                      .doc(widget.postId)
-                      .snapshots(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-
-                final comments = List<Map<String, dynamic>>.from(
-                  snapshot.data!['comments'] ?? [],
-                );
-
-                // Sort comments by timestamp (newest first)
-                comments.sort((a, b) {
-                  final timeA = DateTime.parse(a['timestamp']);
-                  final timeB = DateTime.parse(b['timestamp']);
-                  return timeB.compareTo(timeA);
-                });
-
-                final flattenedComments = CommentManager.flattenComments(
-                  comments,
-                );
-
-                if (flattenedComments.isEmpty) {
-                  return const Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.chat_bubble_outline, size: 64, color: Colors.grey),
-                        SizedBox(height: 16),
-                        Text(
-                          'No comments yet',
-                          style: TextStyle(fontSize: 16, color: Colors.grey),
-                        ),
-                        Text(
-                          'Be the first to comment!',
-                          style: TextStyle(color: Colors.grey),
-                        ),
-                      ],
-                    ),
-                  );
-                }
-
-                return ListView.builder(
-                  padding: const EdgeInsets.only(bottom: 80),
-                  itemCount: flattenedComments.length,
-                  itemBuilder: (context, index) {
-                    final comment = flattenedComments[index];
-                    final timestamp = DateTime.parse(comment['timestamp']);
-                    final isLiked = List<String>.from(comment['likedBy'] ?? []).contains(_currentUser?.uid);
-                    final likes = comment['likes'] ?? 0;
-                    final depth = comment['displayDepth'] ?? 0;
-                    final hasReplies = (comment['replyCount'] ?? 0) > 0;
-                    final isExpanded = comment['isExpanded'] ?? false;
-                    final replyCount = comment['replyCount'] ?? 0;
-
-                    if (depth > 0 && !_isParentExpanded(flattenedComments, index)) {
-                      return const SizedBox.shrink();
-                    }
-
-                    return HomeCommentTile(
-                      comment: comment,
-                      timestamp: timestamp,
-                      isLiked: isLiked,
-                      likes: likes,
-                      depth: depth,
-                      hasReplies: hasReplies,
-                      isExpanded: isExpanded,
-                      replyCount: replyCount,
-                      onLike: () => _toggleCommentLike(comment),
-                      onReply: () => _navigateToReplyScreen(comment),
-                      onToggleExpansion: () => _toggleCommentExpansion(comment),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: StreamBuilder<DocumentSnapshot>(
+                stream:
+                    _firestore
+                        .collection('posts')
+                        .doc(widget.postId)
+                        .snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const Center(
+                      child: Text('Could not load comments.'),
                     );
-                  },
-                );
-              },
-            ),
-          ),
-          
-          // Comment input at bottom
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: Colors.grey.shade300)),
-              boxShadow: [
-                BoxShadow(
-                  offset: const Offset(0, -2),
-                  blurRadius: 4,
-                  color: Colors.black.withValues(),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _commentController,
-                    focusNode: _commentFocusNode,
-                    decoration: InputDecoration(
-                      hintText: 'Write a comment...',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
+                  }
+                  if (!snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (!snapshot.data!.exists) {
+                    return const Center(child: Text('Post no longer exists.'));
+                  }
+
+                  final data =
+                      (snapshot.data!.data() as Map<String, dynamic>?) ?? {};
+                  final comments = List<Map<String, dynamic>>.from(
+                    data['comments'] ?? [],
+                  );
+
+                  comments.sort((a, b) {
+                    final timeA = _safeParseDate(a['timestamp']);
+                    final timeB = _safeParseDate(b['timestamp']);
+                    return timeB.compareTo(timeA);
+                  });
+
+                  final flattenedComments = CommentManager.flattenComments(
+                    comments,
+                  );
+
+                  if (flattenedComments.isEmpty) {
+                    return const Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline,
+                            size: 64,
+                            color: Colors.grey,
+                          ),
+                          SizedBox(height: 16),
+                          Text(
+                            'No comments yet',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                          ),
+                          Text(
+                            'Be the first to comment!',
+                            style: TextStyle(color: Colors.grey),
+                          ),
+                        ],
                       ),
-                      filled: true,
-                      fillColor: Colors.grey.shade100,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    maxLines: null,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _addComment(),
+                    );
+                  }
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.only(top: 8, bottom: 20),
+                    itemCount: flattenedComments.length,
+                    itemBuilder: (context, index) {
+                      final comment = flattenedComments[index];
+                      final timestamp = _safeParseDate(comment['timestamp']);
+                      final isLiked = List<String>.from(
+                        comment['likedBy'] ?? [],
+                      ).contains(_currentUser?.uid);
+                      final likes = (comment['likes'] as num?)?.toInt() ?? 0;
+                      final depth =
+                          (comment['displayDepth'] as num?)?.toInt() ?? 0;
+                      final replyCount =
+                          (comment['replyCount'] as num?)?.toInt() ?? 0;
+                      final hasReplies = replyCount > 0;
+                      final isExpanded = comment['isExpanded'] == true;
+
+                      if (depth > 0 &&
+                          !_isParentExpanded(flattenedComments, index)) {
+                        return const SizedBox.shrink();
+                      }
+
+                      return HomeCommentTile(
+                        comment: comment,
+                        timestamp: timestamp,
+                        isLiked: isLiked,
+                        likes: likes,
+                        depth: depth,
+                        hasReplies: hasReplies,
+                        isExpanded: isExpanded,
+                        replyCount: replyCount,
+                        onLike: () => _toggleCommentLike(comment),
+                        onReply: () => _navigateToReplyScreen(comment),
+                        onToggleExpansion:
+                            () => _toggleCommentExpansion(comment),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Colors.grey.shade300)),
+                boxShadow: [
+                  BoxShadow(
+                    offset: const Offset(0, -2),
+                    blurRadius: 6,
+                    color: Colors.black.withValues(alpha: 0.06),
                   ),
-                ),
-                const SizedBox(width: 8),
-                _isSubmitting
-                    ? const CircularProgressIndicator()
-                    : IconButton(
+                ],
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _commentController,
+                      focusNode: _commentFocusNode,
+                      maxLength: AppConstants.maxCommentLength,
+                      buildCounter:
+                          (
+                            _, {
+                            required currentLength,
+                            required isFocused,
+                            maxLength,
+                          }) => null,
+                      decoration: InputDecoration(
+                        hintText: 'Write a comment...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                        filled: true,
+                        fillColor: Colors.grey.shade100,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                      ),
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _addComment(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _isSubmitting
+                      ? const Padding(
+                        padding: EdgeInsets.all(8.0),
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      )
+                      : IconButton(
                         icon: const Icon(Icons.send, color: Colors.blue),
                         onPressed: _addComment,
                       ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   bool _isParentExpanded(List<Map<String, dynamic>> comments, int index) {
-    int currentDepth = comments[index]['displayDepth'] ?? 0;
+    final int currentDepth =
+        (comments[index]['displayDepth'] as num?)?.toInt() ?? 0;
     for (int i = index - 1; i >= 0; i--) {
-      if (comments[i]['displayDepth'] == currentDepth - 1) {
-        return comments[i]['isExpanded'] ?? false;
+      if (((comments[i]['displayDepth'] as num?)?.toInt() ?? 0) ==
+          currentDepth - 1) {
+        return comments[i]['isExpanded'] == true;
       }
     }
     return false;
   }
 }
 
-// Home Reply Screen (Full Page) - UNCHANGED
+// Home Reply Screen (Full Page)
 class HomeReplyScreen extends StatefulWidget {
   final String postId;
   final Map<String, dynamic> parentComment;
 
-  const HomeReplyScreen({super.key, required this.postId, required this.parentComment});
+  const HomeReplyScreen({
+    super.key,
+    required this.postId,
+    required this.parentComment,
+  });
 
   @override
   State<HomeReplyScreen> createState() => _HomeReplyScreenState();
@@ -2293,71 +2414,172 @@ class HomeReplyScreen extends StatefulWidget {
 
 class _HomeReplyScreenState extends State<HomeReplyScreen> {
   final TextEditingController _replyController = TextEditingController();
-  final User? _currentUser = FirebaseAuth.instance.currentUser;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FocusNode _replyFocusNode = FocusNode();
   bool _isSubmitting = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // Don't auto-focus keyboard on init
-  }
+  User? get _currentUser => FirebaseAuth.instance.currentUser;
 
   Future<void> _addReply() async {
-  if (_replyController.text.trim().isEmpty || _currentUser == null) return;
-
-  setState(() => _isSubmitting = true);
-
-  try {
-    final userDoc = await _firestore
-        .collection('users')
-        .doc(_currentUser.uid)
-        .get();
-
-    final String profilePictureUrl = userDoc.data()?['profilePictureUrl'] ?? '';
-    final String fullName = userDoc.data()?['fullName'] ?? _currentUser.email?.split('@')[0] ?? 'Unknown User';
-
-    final reply = CommentManager.createComment(
-      text: _replyController.text.trim(),
-      userId: _currentUser.uid,
-      userName: fullName,
-      userEmail: _currentUser.email ?? '',
-      profilePictureUrl: profilePictureUrl,
-      parentCommentId: widget.parentComment['id'],
-      depth: (widget.parentComment['depth'] ?? 0) + 1,
-    );
-
-    await CommentManager.addCommentToPost(
-      postId: widget.postId,
-      comment: reply,
-      triggeredByUserId: _currentUser.uid,
-    );
-
-    _replyController.clear();
-    
-    // Check if mounted before using context
-    if (!mounted) return;
-    
-    AppUtils.showSnackBar(context, 'Reply added!');
-    
-    // Navigate back after successful reply
-    Navigator.pop(context);
-  } catch (e) {
-    // Check if mounted before using context
-    if (mounted) {
-      AppUtils.showSnackBar(
-        context,
-        'Failed to add reply. Please try again.',
-        isError: true,
-      );
+    final user = _currentUser;
+    final text = _replyController.text.trim();
+    if (text.isEmpty || _isSubmitting) return;
+    if (user == null) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Please sign in to reply.',
+          isError: true,
+        );
+      }
+      return;
     }
-  } finally {
-    if (mounted) {
-      setState(() => _isSubmitting = false);
+
+    if (AppUtils.isTextTooLong(text, AppConstants.maxCommentLength)) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Reply is too long. Maximum ${AppConstants.maxCommentLength} characters allowed.',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+
+    try {
+      final userDoc = await _firestore.collection('users').doc(user.uid).get();
+      final userData = userDoc.data() ?? {};
+      final String profilePictureUrl =
+          (userData['profilePictureUrl'] as String?) ?? '';
+      final String fullName =
+          (userData['fullName'] as String?) ??
+          user.displayName ??
+          user.email?.split('@')[0] ??
+          'User';
+
+      final reply = CommentManager.createComment(
+        text: text,
+        userId: user.uid,
+        userName: fullName,
+        userEmail: user.email ?? '',
+        profilePictureUrl: profilePictureUrl,
+        parentCommentId: widget.parentComment['id'] as String?,
+        depth: ((widget.parentComment['depth'] as num?)?.toInt() ?? 0) + 1,
+      );
+
+      await CommentManager.addCommentToPost(
+        postId: widget.postId,
+        comment: reply,
+        triggeredByUserId: user.uid,
+      );
+
+      _replyController.clear();
+      if (!mounted) return;
+      AppUtils.showSnackBar(context, 'Reply added!');
+      Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Failed to add reply. Please try again.',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
-}
+
+  Future<void> _toggleReplyLike(Map<String, dynamic> reply) async {
+    final user = _currentUser;
+    if (user == null) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          'Please sign in to like replies.',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    try {
+      final postRef = _firestore.collection('posts').doc(widget.postId);
+      bool becameLiked = false;
+
+      await _firestore.runTransaction((tx) async {
+        final postDoc = await tx.get(postRef);
+        if (!postDoc.exists) return;
+        final currentComments = List<Map<String, dynamic>>.from(
+          (postDoc.data() ?? {})['comments'] ?? [],
+        );
+        final updated = _toggleLikeInTree(
+          currentComments,
+          reply['id'],
+          user.uid,
+          (liked) => becameLiked = liked,
+        );
+        tx.update(postRef, {'comments': updated});
+      });
+
+      final targetUid = (reply['userId'] as String?) ?? '';
+      if (becameLiked && targetUid.isNotEmpty && targetUid != user.uid) {
+        await NotificationManager.sendNotification(
+          type: AppConstants.notificationLikeComment,
+          targetUserId: targetUid,
+          triggeredByUserId: user.uid,
+          postId: widget.postId,
+          commentId: reply['id'] as String?,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        AppUtils.showSnackBar(
+          context,
+          AppConstants.errorLikeComment,
+          isError: true,
+        );
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> _toggleLikeInTree(
+    List<Map<String, dynamic>> comments,
+    dynamic targetId,
+    String uid,
+    void Function(bool) onResult,
+  ) {
+    return comments.map((comment) {
+      if (comment['id'] == targetId) {
+        final likedBy = List<String>.from(comment['likedBy'] ?? []);
+        int likes = (comment['likes'] as num?)?.toInt() ?? 0;
+        if (likedBy.contains(uid)) {
+          likedBy.remove(uid);
+          likes = (likes - 1).clamp(0, 999999999);
+          onResult(false);
+        } else {
+          likedBy.add(uid);
+          likes++;
+          onResult(true);
+        }
+        return {...comment, 'likedBy': likedBy, 'likes': likes};
+      } else if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
+        return {
+          ...comment,
+          'replies': _toggleLikeInTree(
+            List<Map<String, dynamic>>.from(comment['replies']),
+            targetId,
+            uid,
+            onResult,
+          ),
+        };
+      }
+      return comment;
+    }).toList();
+  }
 
   @override
   void dispose() {
@@ -2368,175 +2590,235 @@ class _HomeReplyScreenState extends State<HomeReplyScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final parentAvatar =
+        (widget.parentComment['profilePictureUrl'] as String?) ?? '';
+    final parentName =
+        (widget.parentComment['userName'] as String?) ?? 'Unknown User';
+    final parentText = (widget.parentComment['text'] as String?) ?? '';
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Reply'),
         backgroundColor: Colors.white,
+        foregroundColor: Colors.black87,
         elevation: 1,
       ),
-      body: Column(
-        children: [
-          // Parent comment at top
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 16,
-                      backgroundImage: widget.parentComment['profilePictureUrl'] != null &&
-                              widget.parentComment['profilePictureUrl'].isNotEmpty
-                          ? CachedNetworkImageProvider(widget.parentComment['profilePictureUrl'])
-                          : null,
-                      backgroundColor: Colors.blueGrey.shade200,
-                      child: widget.parentComment['profilePictureUrl'] == null ||
-                              widget.parentComment['profilePictureUrl'].isEmpty
-                          ? Text(
-                              (widget.parentComment['userName'] ?? 'U')[0].toUpperCase(),
-                              style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold),
-                            )
-                          : null,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      widget.parentComment['userName'] ?? 'Unknown User',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(widget.parentComment['text']),
-              ],
-            ),
-          ),
-          
-          // Replies list
-          Expanded(
-            child: StreamBuilder<DocumentSnapshot>(
-              stream: _firestore.collection('posts').doc(widget.postId).snapshots(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-
-                final comments = List<Map<String, dynamic>>.from(snapshot.data!['comments'] ?? []);
-                final parentComment = _findCommentWithReplies(comments, widget.parentComment['id']);
-                final replies = List<Map<String, dynamic>>.from(parentComment?['replies'] ?? []);
-
-                // Sort replies by timestamp (newest first)
-                replies.sort((a, b) {
-                  final timeA = DateTime.parse(a['timestamp']);
-                  final timeB = DateTime.parse(b['timestamp']);
-                  return timeB.compareTo(timeA);
-                });
-
-                if (replies.isEmpty) {
-                  return const Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.chat_bubble_outline, size: 48, color: Colors.grey),
-                        SizedBox(height: 16),
-                        Text('No replies yet', style: TextStyle(color: Colors.grey)),
-                      ],
-                    ),
-                  );
-                }
-
-                return ListView.builder(
-                  padding: const EdgeInsets.only(bottom: 80),
-                  itemCount: replies.length,
-                  itemBuilder: (context, index) {
-                    final reply = replies[index];
-                    final timestamp = DateTime.parse(reply['timestamp']);
-                    final isLiked = List<String>.from(reply['likedBy'] ?? []).contains(_currentUser?.uid);
-                    final likes = reply['likes'] ?? 0;
-
-                    return HomeCommentTile(
-                      comment: reply,
-                      timestamp: timestamp,
-                      isLiked: isLiked,
-                      likes: likes,
-                      depth: 1,
-                      hasReplies: false,
-                      isExpanded: false,
-                      replyCount: 0,
-                      onLike: () {}, // Implement like functionality if needed
-                      onReply: () {}, // No nested replies in reply screen
-                      onToggleExpansion: () {},
-                      showReplyButton: false,
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-          
-          // Reply input at bottom
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: Colors.grey.shade300)),
-              boxShadow: [
-                BoxShadow(
-                  offset: const Offset(0, -2),
-                  blurRadius: 4,
-                  color: Colors.black.withValues(),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _replyController,
-                    focusNode: _replyFocusNode,
-                    decoration: InputDecoration(
-                      hintText: 'Write a reply...',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade50,
+                border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 16,
+                        backgroundImage:
+                            parentAvatar.isNotEmpty
+                                ? CachedNetworkImageProvider(parentAvatar)
+                                : null,
+                        backgroundColor: Colors.blueGrey.shade300,
+                        child:
+                            parentAvatar.isEmpty
+                                ? Text(
+                                  parentName.isNotEmpty
+                                      ? parentName[0].toUpperCase()
+                                      : 'U',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                )
+                                : null,
                       ),
-                      filled: true,
-                      fillColor: Colors.grey.shade100,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
+                      const SizedBox(width: 8),
+                      Text(
+                        parentName,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
-                    ),
-                    maxLines: null,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _addReply(),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 8),
-                _isSubmitting
-                    ? const CircularProgressIndicator()
-                    : IconButton(
+                  const SizedBox(height: 8),
+                  LinkableText(
+                    text: parentText,
+                    style: const TextStyle(fontSize: 14, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: StreamBuilder<DocumentSnapshot>(
+                stream:
+                    _firestore
+                        .collection('posts')
+                        .doc(widget.postId)
+                        .snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const Center(child: Text('Could not load replies.'));
+                  }
+                  if (!snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  final docData =
+                      (snapshot.data!.data() as Map<String, dynamic>?) ?? {};
+                  final comments = List<Map<String, dynamic>>.from(
+                    docData['comments'] ?? [],
+                  );
+                  final parentComment = _findCommentWithReplies(
+                    comments,
+                    widget.parentComment['id'] as String?,
+                  );
+                  final replies = List<Map<String, dynamic>>.from(
+                    parentComment?['replies'] ?? [],
+                  );
+
+                  replies.sort((a, b) {
+                    final timeA = _safeParseDate(a['timestamp']);
+                    final timeB = _safeParseDate(b['timestamp']);
+                    return timeB.compareTo(timeA);
+                  });
+
+                  if (replies.isEmpty) {
+                    return const Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline,
+                            size: 48,
+                            color: Colors.grey,
+                          ),
+                          SizedBox(height: 12),
+                          Text(
+                            'No replies yet',
+                            style: TextStyle(color: Colors.grey),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.only(top: 8, bottom: 20),
+                    itemCount: replies.length,
+                    itemBuilder: (context, index) {
+                      final reply = replies[index];
+                      final timestamp = _safeParseDate(reply['timestamp']);
+                      final isLiked = List<String>.from(
+                        reply['likedBy'] ?? [],
+                      ).contains(_currentUser?.uid);
+                      final likes = (reply['likes'] as num?)?.toInt() ?? 0;
+
+                      return HomeCommentTile(
+                        comment: reply,
+                        timestamp: timestamp,
+                        isLiked: isLiked,
+                        likes: likes,
+                        depth: 1,
+                        hasReplies: false,
+                        isExpanded: false,
+                        replyCount: 0,
+                        onLike: () => _toggleReplyLike(reply),
+                        onReply: () {},
+                        onToggleExpansion: () {},
+                        showReplyButton: false,
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Colors.grey.shade300)),
+                boxShadow: [
+                  BoxShadow(
+                    offset: const Offset(0, -2),
+                    blurRadius: 6,
+                    color: Colors.black.withValues(alpha: 0.06),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _replyController,
+                      focusNode: _replyFocusNode,
+                      maxLength: AppConstants.maxCommentLength,
+                      buildCounter:
+                          (
+                            _, {
+                            required currentLength,
+                            required isFocused,
+                            maxLength,
+                          }) => null,
+                      decoration: InputDecoration(
+                        hintText: 'Write a reply...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                        filled: true,
+                        fillColor: Colors.grey.shade100,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                      ),
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _addReply(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _isSubmitting
+                      ? const Padding(
+                        padding: EdgeInsets.all(8.0),
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                      )
+                      : IconButton(
                         icon: const Icon(Icons.send, color: Colors.blue),
                         onPressed: _addReply,
                       ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  Map<String, dynamic>? _findCommentWithReplies(List<Map<String, dynamic>> comments, String commentId) {
+  Map<String, dynamic>? _findCommentWithReplies(
+    List<Map<String, dynamic>> comments,
+    String? commentId,
+  ) {
+    if (commentId == null) return null;
     for (final comment in comments) {
-      if (comment['id'] == commentId) {
-        return comment;
-      }
-      if (comment['replies'] != null && comment['replies'].isNotEmpty) {
-        final found = _findCommentWithReplies(List<Map<String, dynamic>>.from(comment['replies']), commentId);
+      if (comment['id'] == commentId) return comment;
+      if (comment['replies'] is List &&
+          (comment['replies'] as List).isNotEmpty) {
+        final found = _findCommentWithReplies(
+          List<Map<String, dynamic>>.from(comment['replies']),
+          commentId,
+        );
         if (found != null) return found;
       }
     }
@@ -2582,10 +2864,13 @@ class HomeCommentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final leftPadding = 16.0 + (depth * 16.0);
+    final leftPadding = (12.0 + (depth * 16.0)).clamp(12.0, 76.0);
+    final avatarUrl = (comment['profilePictureUrl'] as String?) ?? '';
+    final userName = (comment['userName'] as String?) ?? 'Unknown User';
+    final text = (comment['text'] as String?) ?? '';
 
     return Container(
-      margin: EdgeInsets.only(left: leftPadding, right: 8, top: 4, bottom: 4),
+      margin: EdgeInsets.only(left: leftPadding, right: 12, top: 4, bottom: 4),
       child: Card(
         elevation: 1,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2598,18 +2883,24 @@ class HomeCommentTile extends StatelessWidget {
                 children: [
                   CircleAvatar(
                     radius: 16,
-                    backgroundImage: comment['profilePictureUrl'] != null &&
-                            comment['profilePictureUrl'].isNotEmpty
-                        ? CachedNetworkImageProvider(comment['profilePictureUrl'])
-                        : null,
-                    backgroundColor: Colors.blueGrey.shade200,
-                    child: comment['profilePictureUrl'] == null ||
-                            comment['profilePictureUrl'].isEmpty
-                        ? Text(
-                            (comment['userName'] ?? 'U')[0].toUpperCase(),
-                            style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold),
-                          )
-                        : null,
+                    backgroundImage:
+                        avatarUrl.isNotEmpty
+                            ? CachedNetworkImageProvider(avatarUrl)
+                            : null,
+                    backgroundColor: Colors.blueGrey.shade300,
+                    child:
+                        avatarUrl.isEmpty
+                            ? Text(
+                              userName.isNotEmpty
+                                  ? userName[0].toUpperCase()
+                                  : 'U',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                            : null,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -2617,7 +2908,7 @@ class HomeCommentTile extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          comment['userName'] ?? 'Unknown User',
+                          userName,
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
@@ -2638,15 +2929,17 @@ class HomeCommentTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              // REPLACED: Text widget with LinkableText for clickable links
               LinkableText(
-                text: comment['text'],
-                style: const TextStyle(fontSize: 14, height: 1.4),
+                text: text,
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.4,
+                  color: Colors.black87,
+                ),
               ),
               const SizedBox(height: 8),
               Row(
                 children: [
-                  // Like button
                   IconButton(
                     icon: Icon(
                       isLiked ? Icons.favorite : Icons.favorite_border,
@@ -2656,8 +2949,8 @@ class HomeCommentTile extends StatelessWidget {
                     onPressed: onLike,
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
+                      minWidth: 34,
+                      minHeight: 34,
                     ),
                   ),
                   Text(
@@ -2667,21 +2960,27 @@ class HomeCommentTile extends StatelessWidget {
                       color: isLiked ? Colors.red : Colors.grey,
                     ),
                   ),
-                  const SizedBox(width: 16),
-                  
-                  // Reply button
+                  const SizedBox(width: 12),
                   if (showReplyButton)
-                    GestureDetector(
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
                       onTap: onReply,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.blue.shade50,
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.reply, size: 16, color: Colors.blue.shade700),
+                            Icon(
+                              Icons.reply,
+                              size: 15,
+                              color: Colors.blue.shade700,
+                            ),
                             const SizedBox(width: 4),
                             Text(
                               'Reply',
@@ -2695,17 +2994,21 @@ class HomeCommentTile extends StatelessWidget {
                         ),
                       ),
                     ),
-                  
-                  const SizedBox(width: 16),
-                  
-                  // Replies count
+                  const SizedBox(width: 10),
                   if (hasReplies && showReplyButton)
-                    GestureDetector(
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
                       onTap: onToggleExpansion,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
                         decoration: BoxDecoration(
-                          color: isExpanded ? Colors.blue.shade100 : Colors.grey.shade100,
+                          color:
+                              isExpanded
+                                  ? Colors.blue.shade100
+                                  : Colors.grey.shade100,
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Row(
@@ -2715,15 +3018,23 @@ class HomeCommentTile extends StatelessWidget {
                               '$replyCount ${replyCount == 1 ? 'reply' : 'replies'}',
                               style: TextStyle(
                                 fontSize: 12,
-                                color: isExpanded ? Colors.blue.shade700 : Colors.grey.shade700,
+                                color:
+                                    isExpanded
+                                        ? Colors.blue.shade700
+                                        : Colors.grey.shade700,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
                             const SizedBox(width: 4),
                             Icon(
-                              isExpanded ? Icons.expand_less : Icons.expand_more,
-                              size: 14,
-                              color: isExpanded ? Colors.blue.shade700 : Colors.grey.shade700,
+                              isExpanded
+                                  ? Icons.expand_less
+                                  : Icons.expand_more,
+                              size: 15,
+                              color:
+                                  isExpanded
+                                      ? Colors.blue.shade700
+                                      : Colors.grey.shade700,
                             ),
                           ],
                         ),

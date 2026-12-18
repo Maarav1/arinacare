@@ -1,16 +1,22 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:go_router/go_router.dart';
-import 'package:shimmer/shimmer.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
-import 'package:cloud_functions/cloud_functions.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:shimmer/shimmer.dart';
+
+DateTime? _parseFirestoreDate(dynamic raw) {
+  if (raw is Timestamp) return raw.toDate();
+  if (raw is DateTime) return raw;
+  if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
+  return null;
+}
 
 class UserProfile {
   final String uid;
@@ -56,47 +62,49 @@ class UserProfile {
   });
 
   factory UserProfile.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>? ?? {};
+    final data = (doc.data() as Map<String, dynamic>?) ?? {};
     return UserProfile(
       uid: doc.id,
-      firstName: data['firstName'],
-      lastName: data['lastName'],
-      profilePictureUrl: data['profilePictureUrl'],
-      gender: data['gender'],
-      relationshipStatus: data['relationshipStatus'],
-      occupation: data['occupation'],
-      educationLevel: data['educationLevel'],
-      countryOfOrigin: data['countryOfOrigin'],
-      city: data['city'],
-      countryOfResidence: data['countryOfResidence'],
-      interestedIn: data['interestedIn'],
+      firstName: data['firstName'] as String?,
+      lastName: data['lastName'] as String?,
+      profilePictureUrl: data['profilePictureUrl'] as String?,
+      gender: data['gender'] as String?,
+      relationshipStatus: data['relationshipStatus'] as String?,
+      occupation: data['occupation'] as String?,
+      educationLevel: data['educationLevel'] as String?,
+      countryOfOrigin: data['countryOfOrigin'] as String?,
+      city: data['city'] as String?,
+      countryOfResidence: data['countryOfResidence'] as String?,
+      interestedIn: data['interestedIn'] as String?,
       hobbies: List<String>.from(data['hobbies'] ?? []),
-      email: data['email'],
-      phoneNumber: data['phoneNumber'],
-      updatedAt: data['updatedAt']?.toDate(),
-      dateOfBirth: data['dateOfBirth']?.toDate(),
-      likesCount: data['likesCount'] ?? 0,
-      isOnline: data['isOnline'] ?? false,
+      email: (data['email'] as String?) ?? (data['userEmail'] as String?),
+      phoneNumber: data['phoneNumber'] as String?,
+      updatedAt: _parseFirestoreDate(data['updatedAt']),
+      dateOfBirth: _parseFirestoreDate(data['dateOfBirth']),
+      likesCount: (data['likesCount'] as num?)?.toInt() ?? 0,
+      isOnline: (data['isOnline'] as bool?) ?? false,
     );
   }
 
-  String get fullName =>
-      [firstName, lastName].where((n) => n != null).join(' ').trim();
-  String get location =>
-      [city, countryOfResidence].where((l) => l != null).join(', ');
+  String get fullName => [firstName, lastName]
+      .where((n) => n != null && n.trim().isNotEmpty)
+      .map((n) => n!.trim())
+      .join(' ');
+
+  String get location => [city, countryOfResidence]
+      .where((l) => l != null && l.trim().isNotEmpty)
+      .map((l) => l!.trim())
+      .join(', ');
 
   int? get age {
     if (dateOfBirth == null) return null;
-
     final now = DateTime.now();
-    int age = now.year - dateOfBirth!.year;
-
+    int years = now.year - dateOfBirth!.year;
     if (now.month < dateOfBirth!.month ||
         (now.month == dateOfBirth!.month && now.day < dateOfBirth!.day)) {
-      age--;
+      years--;
     }
-
-    return age;
+    return years >= 0 ? years : null;
   }
 }
 
@@ -117,9 +125,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   UserProfile? _userProfile;
   bool _isLoading = true;
+  bool _isUploadingPhoto = false;
   bool _isCurrentUser = false;
   bool _hasError = false;
-  File? _newProfileImage;
   bool _isLiked = false;
   bool _isFriend = false;
   bool _friendRequestPending = false;
@@ -130,312 +138,378 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _loadUserData();
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   }
 
   @override
-  void dispose() {
-    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-    super.dispose();
+  void didUpdateWidget(covariant ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      _loadUserData();
+    }
   }
 
   Future<void> _loadUserData() async {
-  try {
-    setState(() {
-      _isLoading = true;
-      _hasError = false;
-    });
-
-    final currentUserId = _auth.currentUser?.uid;
-    if (currentUserId == null) {
-      setState(() => _hasError = true);
-      return;
-    }
-
-    final targetUserId = widget.userId ?? currentUserId;
-    _isCurrentUser = targetUserId == currentUserId;
-
-    // Redirect if viewing own profile with userId parameter
-    if (widget.userId != null && widget.userId == currentUserId) {
+    try {
       if (mounted) {
-        context.go('/profile');
+        setState(() {
+          _isLoading = true;
+          _hasError = false;
+        });
+      }
+
+      final currentUserId = _auth.currentUser?.uid;
+      if (currentUserId == null) {
+        if (mounted) setState(() => _hasError = true);
         return;
       }
-    }
 
-    final doc = await _firestore.collection('users').doc(targetUserId).get();
-    
-    if (!doc.exists) {
-      setState(() => _hasError = true);
-      _showSnackBar('User profile not found');
-      return;
-    }
+      final targetUserId = widget.userId ?? currentUserId;
+      _isCurrentUser = targetUserId == currentUserId;
 
-    final userProfile = UserProfile.fromFirestore(doc);
-    
-    // Get like count from separate collection
-    final likeCountDoc = await _firestore.collection('like_counts').doc(targetUserId).get();
-    final likeCountData = likeCountDoc.data();
-    final likesCountFromDB = likeCountData?['count'] ?? 0;
-    
-    setState(() {
-      _userProfile = userProfile;
-      _likesCount = likesCountFromDB;
-    });
+      if (widget.userId != null && widget.userId == currentUserId) {
+        if (mounted) {
+          context.go('/profile');
+          return;
+        }
+      }
 
-    if (!_isCurrentUser) {
-      await _loadSocialStatus(targetUserId);
-    }
-  } catch (e) {
-    debugPrint('Error loading profile: $e');
-    setState(() => _hasError = true);
-    _showSnackBar('Failed to load profile');
-  } finally {
-    if (mounted) {
-      setState(() => _isLoading = false);
+      final doc = await _firestore.collection('users').doc(targetUserId).get();
+
+      if (!doc.exists) {
+        if (mounted) {
+          setState(() => _hasError = true);
+          _showSnackBar('User profile not found');
+        }
+        return;
+      }
+
+      final userProfile = UserProfile.fromFirestore(doc);
+
+      int likesCountFromDB = userProfile.likesCount;
+      try {
+        final likeCountDoc =
+            await _firestore.collection('like_counts').doc(targetUserId).get();
+        final likeCountData = likeCountDoc.data();
+        if (likeCountData != null && likeCountData['count'] != null) {
+          likesCountFromDB = ((likeCountData['count'] as num?)?.toInt() ?? 0)
+              .clamp(0, 999999999);
+        }
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() {
+        _userProfile = userProfile;
+        _likesCount = likesCountFromDB;
+      });
+
+      if (!_isCurrentUser) {
+        await _loadSocialStatus(targetUserId);
+      }
+    } catch (e) {
+      debugPrint('Error loading profile: $e');
+      if (mounted) {
+        setState(() => _hasError = true);
+        _showSnackBar('Failed to load profile');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
-}
 
   void _shareProfile() {
     if (_userProfile == null) return;
-    
+
     final profileUrl = 'https://maarav1.github.io/profile/${_userProfile!.uid}';
-    
+
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Share Profile'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Share this link:'),
-            const SizedBox(height: 8),
-            SelectableText(
-              profileUrl,
-              style: const TextStyle(color: Colors.blue),
+      builder:
+          (ctx) => AlertDialog(
+            title: const Text('Share Profile'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Share this link:'),
+                const SizedBox(height: 8),
+                SelectableText(
+                  profileUrl,
+                  style: const TextStyle(color: Colors.blue),
+                ),
+              ],
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: profileUrl));
+                  Navigator.pop(ctx);
+                  _showSnackBar('Link copied to clipboard');
+                },
+                child: const Text('Copy Link'),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: profileUrl));
-              _showSnackBar('Link copied to clipboard');
-              Navigator.pop(context);
-            },
-            child: const Text('Copy Link'),
-          ),
-        ],
-      ),
     );
   }
 
   Future<void> _loadSocialStatus(String targetUserId) async {
-    final currentUserId = _auth.currentUser!.uid;
-    
-    final likeDoc = await _firestore
-        .collection('users')
-        .doc(targetUserId)
-        .collection('likes')
-        .doc(currentUserId)
-        .get();
-    
-    setState(() => _isLiked = likeDoc.exists);
-    
-    await _checkFriendStatus(targetUserId);
+    final currentUserId = _auth.currentUser?.uid;
+    if (currentUserId == null) return;
+
+    try {
+      final likeDoc =
+          await _firestore
+              .collection('users')
+              .doc(targetUserId)
+              .collection('likes')
+              .doc(currentUserId)
+              .get();
+
+      if (mounted) {
+        setState(() => _isLiked = likeDoc.exists);
+      }
+
+      await _checkFriendStatus(targetUserId);
+    } catch (e) {
+      debugPrint('Error loading social status: $e');
+    }
   }
 
   Future<void> _checkFriendStatus(String targetUserId) async {
-  final currentUserId = _auth.currentUser!.uid;
+    final currentUserId = _auth.currentUser?.uid;
+    if (currentUserId == null) return;
 
-  // Check if already friends
-  final friendDoc = await _firestore
-      .collection('users')
-      .doc(currentUserId)
-      .collection('friends')
-      .doc(targetUserId)
-      .get();
+    final friendDoc =
+        await _firestore
+            .collection('users')
+            .doc(currentUserId)
+            .collection('friends')
+            .doc(targetUserId)
+            .get();
 
-  if (friendDoc.exists) {
-    setState(() => _isFriend = true);
-    return;
+    if (friendDoc.exists) {
+      if (mounted) {
+        setState(() {
+          _isFriend = true;
+          _friendRequestPending = false;
+        });
+      }
+      return;
+    }
+
+    final requestQuery =
+        await _firestore
+            .collection('friend_requests')
+            .where('senderId', isEqualTo: currentUserId)
+            .where('receiverId', isEqualTo: targetUserId)
+            .where('status', isEqualTo: 'pending')
+            .limit(1)
+            .get();
+
+    if (mounted) {
+      setState(() {
+        _isFriend = false;
+        _friendRequestPending = requestQuery.docs.isNotEmpty;
+      });
+    }
   }
-
-  // Check for pending requests
-  final requestQuery = await _firestore
-      .collection('friend_requests')
-      .where('senderId', isEqualTo: currentUserId)
-      .where('receiverId', isEqualTo: targetUserId)
-      .where('status', isEqualTo: 'pending')
-      .limit(1)
-      .get();
-
-  setState(() => _friendRequestPending = requestQuery.docs.isNotEmpty);
-}
 
   Future<void> _toggleLike() async {
-  if (_isPerformingAction || _isCurrentUser || _auth.currentUser == null || _userProfile == null) {
-    return;
-  }
-
-  setState(() => _isPerformingAction = true);
-
-  final wasLiked = _isLiked;
-  final oldLikesCount = _likesCount;
-  
-  setState(() {
-    _isLiked = !_isLiked;
-    _likesCount = _isLiked ? _likesCount + 1 : _likesCount - 1;
-  });
-
-  try {
-    final currentUserId = _auth.currentUser!.uid;
-    final targetUserId = _userProfile!.uid;
-
-    final likeRef = _firestore
-        .collection('users')
-        .doc(targetUserId)
-        .collection('likes')
-        .doc(currentUserId);
-
-    final likeCountRef = _firestore.collection('like_counts').doc(targetUserId);
-
-    if (wasLiked) {
-      // Unlike: Remove like document
-      await likeRef.delete();
-      // Update like count in separate collection
-      await likeCountRef.set({
-        'count': FieldValue.increment(1),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-    } else {
-      // Like: Create like document
-      await likeRef.set({
-        'timestamp': FieldValue.serverTimestamp(),
-        'likerId': currentUserId,
-      });
-      // Update like count in separate collection
-      await likeCountRef.set({
-        'count': FieldValue.increment(1),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+    if (_isPerformingAction ||
+        _isCurrentUser ||
+        _auth.currentUser == null ||
+        _userProfile == null) {
+      return;
     }
-  } catch (e) {
-    debugPrint('Error toggling like: $e');
-    // Revert optimistic update
+
+    setState(() => _isPerformingAction = true);
+
+    final wasLiked = _isLiked;
+    final oldLikesCount = _likesCount;
+
     setState(() {
-      _isLiked = wasLiked;
-      _likesCount = oldLikesCount;
+      _isLiked = !wasLiked;
+      _likesCount =
+          wasLiked
+              ? (oldLikesCount - 1).clamp(0, 999999999)
+              : oldLikesCount + 1;
     });
-    _showSnackBar('Failed to update like: ${e.toString()}');
-  } finally {
-    setState(() => _isPerformingAction = false);
-  }
-}
-
-  Future<void> _sendFriendRequest() async {
-  if (_isPerformingAction || _isCurrentUser || _auth.currentUser == null || _userProfile == null) {
-    return;
-  }
-
-  setState(() => _isPerformingAction = true);
-
-  try {
-    final HttpsCallable callable = _functions.httpsCallable('sendFriendRequest');
-    final result = await callable.call({
-      'toUserId': _userProfile!.uid,
-      'currentUserId': _auth.currentUser!.uid,
-    });
-
-    if (result.data['success'] == true) {
-      _showSnackBar('Friend request sent successfully');
-      setState(() => _friendRequestPending = true);
-    } else {
-      _showSnackBar(result.data['message'] ?? 'Failed to send request');
-    }
-  } catch (e) {
-    debugPrint('Error sending friend request: $e');
-    _showSnackBar('Failed to send friend request: ${e.toString()}');
-  } finally {
-    setState(() => _isPerformingAction = false);
-  }
-}
-
-  Future<String?> _uploadProfileImage(String userId) async {
-    if (_newProfileImage == null) return null;
 
     try {
-      // Validate file size (max 5MB)
-      final fileSize = await _newProfileImage!.length();
-      if (fileSize > 5 * 1024 * 1024) {
+      final currentUserId = _auth.currentUser!.uid;
+      final targetUserId = _userProfile!.uid;
+
+      final likeRef = _firestore
+          .collection('users')
+          .doc(targetUserId)
+          .collection('likes')
+          .doc(currentUserId);
+
+      final likeCountRef = _firestore
+          .collection('like_counts')
+          .doc(targetUserId);
+
+      final batch = _firestore.batch();
+      if (wasLiked) {
+        batch.delete(likeRef);
+        batch.set(likeCountRef, {
+          'count': FieldValue.increment(-1),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } else {
+        batch.set(likeRef, {
+          'timestamp': FieldValue.serverTimestamp(),
+          'likerId': currentUserId,
+        });
+        batch.set(likeCountRef, {
+          'count': FieldValue.increment(1),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+      await batch.commit();
+    } catch (e) {
+      debugPrint('Error toggling like: $e');
+      if (mounted) {
+        setState(() {
+          _isLiked = wasLiked;
+          _likesCount = oldLikesCount;
+        });
+        _showSnackBar('Failed to update like');
+      }
+    } finally {
+      if (mounted) setState(() => _isPerformingAction = false);
+    }
+  }
+
+  Future<void> _sendFriendRequest() async {
+    if (_isPerformingAction ||
+        _isCurrentUser ||
+        _auth.currentUser == null ||
+        _userProfile == null) {
+      return;
+    }
+
+    setState(() => _isPerformingAction = true);
+
+    try {
+      final HttpsCallable callable = _functions.httpsCallable(
+        'sendFriendRequest',
+      );
+      final result = await callable.call({
+        'toUserId': _userProfile!.uid,
+        'currentUserId': _auth.currentUser!.uid,
+      });
+
+      final data = result.data as Map?;
+      if (data?['success'] == true) {
+        if (mounted) {
+          _showSnackBar('Friend request sent successfully');
+          setState(() => _friendRequestPending = true);
+        }
+      } else {
+        _showSnackBar(
+          (data?['message'] as String?) ?? 'Failed to send request',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error sending friend request: $e');
+      _showSnackBar('Failed to send friend request');
+    } finally {
+      if (mounted) setState(() => _isPerformingAction = false);
+    }
+  }
+
+  Future<Map<String, dynamic>> _getCloudinarySignature() async {
+    try {
+      final callable = _functions.httpsCallable('generateCloudinarySignature');
+      final result = await callable();
+      return Map<String, dynamic>.from(result.data as Map);
+    } catch (_) {
+      const functionsUrl =
+          'https://us-central1-lifematters-c466d.cloudfunctions.net/generateCloudinarySignature';
+      final response = await http
+          .post(
+            Uri.parse(functionsUrl),
+            headers: {'Content-Type': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (response.statusCode != 200) {
+        throw Exception('Signature request failed (${response.statusCode})');
+      }
+      final responseData = json.decode(response.body) as Map<String, dynamic>;
+      if (responseData['success'] == false) {
+        throw Exception(responseData['error'] ?? 'Signature error');
+      }
+      return responseData;
+    }
+  }
+
+  Future<String?> _uploadProfileImageBytes(
+    String userId,
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    try {
+      if (bytes.lengthInBytes > 5 * 1024 * 1024) {
         _showSnackBar('Image too large. Please select an image under 5MB.');
         return null;
       }
 
-      final functionsUrl = 'https://us-central1-lifematters-c466d.cloudfunctions.net/generateCloudinarySignature';
+      final sigData = await _getCloudinarySignature();
+      final signature = sigData['signature'].toString();
+      final timestamp = sigData['timestamp'].toString();
+      final apiKey = sigData['api_key'].toString();
+      final cloudName = sigData['cloud_name'].toString();
+      final folder = sigData['folder'].toString();
 
-      final response = await http.post(
-        Uri.parse(functionsUrl),
-        headers: {'Content-Type': 'application/json'},
-      ).timeout(const Duration(seconds: 30));
+      final uploadUrl =
+          'https://api.cloudinary.com/v1_1/$cloudName/image/upload';
 
-      if (response.statusCode != 200) {
-        throw Exception('Failed to get upload signature: ${response.statusCode}');
-      }
+      final request =
+          http.MultipartRequest('POST', Uri.parse(uploadUrl))
+            ..fields['api_key'] = apiKey
+            ..fields['timestamp'] = timestamp
+            ..fields['signature'] = signature
+            ..fields['folder'] = folder
+            ..files.add(
+              http.MultipartFile.fromBytes(
+                'file',
+                bytes,
+                filename:
+                    'profile_${userId}_${DateTime.now().millisecondsSinceEpoch}_$fileName',
+              ),
+            );
 
-      final responseData = json.decode(response.body);
+      final cloudinaryResponse = await request.send().timeout(
+        const Duration(seconds: 30),
+      );
+      final responseDataString =
+          await cloudinaryResponse.stream.bytesToString();
+      final jsonResponse =
+          json.decode(responseDataString) as Map<String, dynamic>;
 
-      if (responseData['success'] != true) {
-        throw Exception('Cloud Function returned error: ${responseData['error']}');
-      }
-
-      final signature = responseData['signature'] as String;
-      final timestamp = responseData['timestamp'].toString();
-      final apiKey = responseData['api_key'] as String;
-      final cloudName = responseData['cloud_name'] as String;
-      final folder = responseData['folder'] as String;
-
-      final uploadUrl = 'https://api.cloudinary.com/v1_1/$cloudName/image/upload';
-
-      var request = http.MultipartRequest('POST', Uri.parse(uploadUrl))
-        ..fields['api_key'] = apiKey
-        ..fields['timestamp'] = timestamp
-        ..fields['signature'] = signature
-        ..fields['folder'] = folder
-        ..files.add(await http.MultipartFile.fromPath(
-          'file', 
-          _newProfileImage!.path,
-          filename: 'profile_$widget.userId${DateTime.now().millisecondsSinceEpoch}.jpg',
-        ));
-
-      final cloudinaryResponse = await request.send().timeout(const Duration(seconds: 30));
-      final responseDataString = await cloudinaryResponse.stream.bytesToString();
-      final jsonResponse = json.decode(responseDataString);
-
-      if (cloudinaryResponse.statusCode == 200) {
+      if (cloudinaryResponse.statusCode == 200 &&
+          jsonResponse['secure_url'] != null) {
         return jsonResponse['secure_url'] as String;
-      } else {
-        final errorMsg = jsonResponse['error']?['message'] ?? 'Upload failed with status ${cloudinaryResponse.statusCode}';
-        throw Exception('Cloudinary upload failed: $errorMsg');
       }
+      final errorMsg = jsonResponse['error']?['message'] ?? 'Upload failed';
+      throw Exception(errorMsg);
     } catch (e) {
       debugPrint('Error uploading to Cloudinary: $e');
-      _showSnackBar('Failed to upload image: ${e.toString()}');
+      _showSnackBar('Failed to upload image');
       return null;
     }
   }
 
-  Future<File?> _compressImage(File imageFile) async {
-    return imageFile;
-  }
-
   Future<void> _pickImage() async {
+    if (_isUploadingPhoto) return;
     try {
       final pickedFile = await _picker.pickImage(
         source: ImageSource.gallery,
@@ -444,43 +518,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
         imageQuality: 85,
       );
 
-      if (pickedFile != null) {
-        final compressedImage = await _compressImage(File(pickedFile.path));
-        setState(() => _newProfileImage = compressedImage);
-        await _updateProfilePicture();
-      }
+      if (pickedFile == null) return;
+
+      final bytes = await pickedFile.readAsBytes();
+      final fileName =
+          pickedFile.name.isNotEmpty ? pickedFile.name : 'photo.jpg';
+
+      await _updateProfilePicture(bytes, fileName);
     } catch (e) {
-      _showSnackBar('Failed to pick image: ${e.toString()}');
+      _showSnackBar('Failed to pick image');
     }
   }
 
-  Future<void> _updateProfilePicture() async {
-    if (_newProfileImage == null) return;
+  Future<void> _updateProfilePicture(Uint8List bytes, String fileName) async {
+    final userId = _auth.currentUser?.uid;
+    if (userId == null) return;
 
     try {
-      setState(() => _isLoading = true);
+      if (mounted) setState(() => _isUploadingPhoto = true);
 
-      final userId = _auth.currentUser?.uid;
-      if (userId == null) return;
-
-      final profileImageUrl = await _uploadProfileImage(userId);
+      final profileImageUrl = await _uploadProfileImageBytes(
+        userId,
+        bytes,
+        fileName,
+      );
       if (profileImageUrl != null) {
-        await _firestore.collection('users').doc(userId).update({
+        await _firestore.collection('users').doc(userId).set({
           'profilePictureUrl': profileImageUrl,
           'updatedAt': FieldValue.serverTimestamp(),
-        });
+        }, SetOptions(merge: true));
 
         await _loadUserData();
         _showSnackBar('Profile picture updated successfully');
       }
     } catch (e) {
       debugPrint('Error updating profile picture: $e');
-      _showSnackBar('Failed to update profile picture: ${e.toString()}');
+      _showSnackBar('Failed to update profile picture');
     } finally {
-      setState(() {
-        _isLoading = false;
-        _newProfileImage = null;
-      });
+      if (mounted) setState(() => _isUploadingPhoto = false);
     }
   }
 
@@ -492,103 +567,103 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _showSnackBar(String message) {
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 3),
-        )
-      );
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   Widget _buildActionButtons() {
-    if (_isCurrentUser || _isLoading) return const SizedBox();
+    if (_isCurrentUser || _isLoading) return const SizedBox.shrink();
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16),
-      child: _isPerformingAction 
-          ? const CircularProgressIndicator()
-          : Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                // Like button
-                ElevatedButton.icon(
-                  onPressed: _toggleLike,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _isLiked ? Colors.pink[50] : null,
-                    foregroundColor: _isLiked ? Colors.pink : null,
-                  ),
-                  icon: Icon(_isLiked ? Icons.favorite : Icons.favorite_border),
-                  label: Text('Like ($_likesCount)'),
-                ),
-                
-                // Message button
-                ElevatedButton.icon(
-                  onPressed: () => _sendMessage(context),
-                  icon: const Icon(Icons.message),
-                  label: const Text('Message'),
-                ),
-                
-                // Share button
-                ElevatedButton.icon(
-                  onPressed: _shareProfile,
-                  icon: const Icon(Icons.share),
-                  label: const Text('Share'),
-                ),
-                
-                // Friend request button
-                if (!_isFriend)
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+      child:
+          _isPerformingAction
+              ? const Center(child: CircularProgressIndicator())
+              : Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 10,
+                runSpacing: 10,
+                children: [
                   ElevatedButton.icon(
-                    onPressed: _friendRequestPending ? null : _sendFriendRequest,
+                    onPressed: _toggleLike,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: _friendRequestPending ? Colors.grey[300] : null,
+                      backgroundColor: _isLiked ? Colors.pink[50] : null,
+                      foregroundColor: _isLiked ? Colors.pink : null,
                     ),
-                    icon: Icon(_friendRequestPending ? Icons.check : Icons.person_add),
-                    label: Text(_friendRequestPending ? 'Request Sent' : 'Add Friend'),
+                    icon: Icon(
+                      _isLiked ? Icons.favorite : Icons.favorite_border,
+                    ),
+                    label: Text('Like ($_likesCount)'),
                   ),
-                
-                // Friends indicator
-                if (_isFriend)
                   ElevatedButton.icon(
-                    onPressed: null,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green[50],
-                      foregroundColor: Colors.green,
-                    ),
-                    icon: const Icon(Icons.person),
-                    label: const Text('Friends'),
+                    onPressed: () => _sendMessage(context),
+                    icon: const Icon(Icons.message),
+                    label: const Text('Message'),
                   ),
-              ],
-            ),
+                  ElevatedButton.icon(
+                    onPressed: _shareProfile,
+                    icon: const Icon(Icons.share),
+                    label: const Text('Share'),
+                  ),
+                  if (!_isFriend)
+                    ElevatedButton.icon(
+                      onPressed:
+                          _friendRequestPending ? null : _sendFriendRequest,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor:
+                            _friendRequestPending ? Colors.grey[300] : null,
+                      ),
+                      icon: Icon(
+                        _friendRequestPending ? Icons.check : Icons.person_add,
+                      ),
+                      label: Text(
+                        _friendRequestPending ? 'Request Sent' : 'Add Friend',
+                      ),
+                    ),
+                  if (_isFriend)
+                    ElevatedButton.icon(
+                      onPressed: null,
+                      style: ElevatedButton.styleFrom(
+                        disabledBackgroundColor: Colors.green[50],
+                        disabledForegroundColor: Colors.green.shade700,
+                      ),
+                      icon: const Icon(Icons.person),
+                      label: const Text('Friends'),
+                    ),
+                ],
+              ),
     );
   }
 
   Future<void> _sendMessage(BuildContext context) async {
-  if (_auth.currentUser == null || _userProfile == null) {
-    _showSnackBar('Please sign in to send messages');
-    return;
-  }
+    if (_auth.currentUser == null || _userProfile == null) {
+      _showSnackBar('Please sign in to send messages');
+      return;
+    }
 
-  if (_isCurrentUser) {
-    _showSnackBar('You cannot message yourself');
-    return;
-  }
+    if (_isCurrentUser) {
+      _showSnackBar('You cannot message yourself');
+      return;
+    }
 
-  final messageController = TextEditingController();
-  bool isSending = false;
+    final messageController = TextEditingController();
 
-  await showDialog<bool>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) {
+    final bool? shouldSend = await showDialog<bool>(
+      context: context,
+      builder: (dlgContext) {
         return Dialog(
           insetPadding: const EdgeInsets.all(20),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.6,
+              maxWidth: 480,
+              maxHeight: MediaQuery.of(dlgContext).size.height * 0.6,
             ),
             child: Padding(
               padding: const EdgeInsets.all(16.0),
@@ -597,7 +672,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Message ${_userProfile?.firstName ?? ''}',
+                    'Message ${_userProfile?.firstName ?? _userProfile?.fullName ?? ''}',
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -606,15 +681,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 16),
-                  Expanded(
+                  Flexible(
                     child: TextField(
                       controller: messageController,
                       decoration: const InputDecoration(
                         hintText: 'Type your message here...',
                         border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.all(16),
+                        contentPadding: EdgeInsets.all(14),
                       ),
-                      maxLines: null,
+                      maxLines: 5,
                       minLines: 3,
                       maxLength: 500,
                       autofocus: true,
@@ -629,52 +704,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         onPressed: () {
                           final currentText = messageController.text;
                           final selection = messageController.selection;
-                          final newText = currentText.replaceRange(
-                            selection.start,
-                            selection.end,
-                            '❤️',
-                          );
-                          messageController.text = newText;
-                          messageController.selection = TextSelection.fromPosition(
-                            TextPosition(offset: selection.start + 2),
-                          );
+                          if (!selection.isValid) {
+                            messageController.text = '$currentText❤️';
+                            messageController
+                                .selection = TextSelection.collapsed(
+                              offset: messageController.text.length,
+                            );
+                          } else {
+                            final newText = currentText.replaceRange(
+                              selection.start,
+                              selection.end,
+                              '❤️',
+                            );
+                            messageController.text = newText;
+                            messageController
+                                .selection = TextSelection.collapsed(
+                              offset: selection.start + 2,
+                            );
+                          }
                         },
                       ),
                       Row(
                         children: [
-                          if (isSending)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 8),
-                              child: SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              ),
-                            ),
-                          ElevatedButton(
-                            onPressed: !isSending
-                                ? () {
-                                    setState(() => isSending = true);
-                                    // Send even if empty message
-                                    final message = messageController.text.trim();
-                                    if (message.isEmpty) {
-                                      _showSnackBar('Message cannot be empty');
-                                      setState(() => isSending = false);
-                                      return;
-                                    }
-                                    Navigator.pop(context, true);
-                                  }
-                                : null,
-                            child: isSending 
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2, 
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Text('Send'),
+                          TextButton(
+                            onPressed: () => Navigator.pop(dlgContext, false),
+                            child: const Text('Cancel'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () {
+                              if (messageController.text.trim().isEmpty) {
+                                _showSnackBar('Message cannot be empty');
+                                return;
+                              }
+                              Navigator.pop(dlgContext, true);
+                            },
+                            child: const Text('Send'),
                           ),
                         ],
                       ),
@@ -686,13 +751,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         );
       },
-    ),
-  ).then((result) async {
-    if (result == true && messageController.text.trim().isNotEmpty) {
-      await _sendMessageToUser(messageController.text.trim());
+    );
+
+    final textToSend = messageController.text.trim();
+    messageController.dispose();
+
+    if (shouldSend == true && textToSend.isNotEmpty && mounted) {
+      await _sendMessageToUser(textToSend);
     }
-  });
-}
+  }
 
   Future<void> _sendMessageToUser(String message) async {
     try {
@@ -705,17 +772,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final participants = [currentUserId, targetUserId]..sort();
       final chatRoomId = participants.join('_');
 
-      final currentUserDoc = await _firestore.collection('users').doc(currentUserId).get();
-      final currentUserData = currentUserDoc.data();
-      
-      final senderName = currentUserData?['firstName'] ?? 'Unknown User';
-      final senderAvatar = currentUserData?['profilePictureUrl'] ?? '';
+      final currentUserDoc =
+          await _firestore.collection('users').doc(currentUserId).get();
+      final currentUserData = currentUserDoc.data() ?? {};
 
-      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+      final senderName =
+          (currentUserData['fullName'] as String?) ??
+          (currentUserData['firstName'] as String?) ??
+          currentUser.displayName ??
+          'User';
+      final senderAvatar =
+          (currentUserData['profilePictureUrl'] as String?) ?? '';
+
+      final chatRoomRef = _firestore.collection('chat_rooms').doc(chatRoomId);
+      final existingRoom = await chatRoomRef.get();
+
+      await chatRoomRef.set({
         'participants': participants,
         'participantNames': {
           currentUserId: senderName,
-          targetUserId: _userProfile!.fullName,
+          targetUserId:
+              _userProfile!.fullName.isNotEmpty
+                  ? _userProfile!.fullName
+                  : 'User',
         },
         'participantAvatars': {
           currentUserId: senderAvatar,
@@ -724,18 +803,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'lastMessage': message,
         'lastMessageTime': FieldValue.serverTimestamp(),
         'lastMessageSender': currentUserId,
-        'unreadCount': {
-          targetUserId: FieldValue.increment(1),
-        },
-        'createdAt': FieldValue.serverTimestamp(),
+        'unreadCount': {targetUserId: FieldValue.increment(1)},
+        if (!existingRoom.exists) 'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
-      await _firestore
-          .collection('chat_rooms')
-          .doc(chatRoomId)
-          .collection('messages')
-          .add({
+      await chatRoomRef.collection('messages').add({
         'content': message,
         'senderId': currentUserId,
         'senderName': senderName,
@@ -747,19 +820,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
       });
 
       _showSnackBar('Message sent successfully');
-      
+
       if (mounted) {
         context.push('/chat/$chatRoomId');
       }
     } catch (e) {
       debugPrint('Error sending message: $e');
-      _showSnackBar('Failed to send message: ${e.toString()}');
+      _showSnackBar('Failed to send message');
     }
   }
 
   double get _profileCompletion {
     if (_userProfile == null) return 0.0;
-    
+
     final fields = [
       _userProfile!.firstName,
       _userProfile!.lastName,
@@ -774,14 +847,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _userProfile!.interestedIn,
       _userProfile!.hobbies?.isNotEmpty == true,
     ];
-    
-    final completedFields = fields.where((field) {
-      if (field is String) return field.isNotEmpty;
-      if (field is bool) return field == true;
-      return field != null;
-    }).length;
-    
+
+    final completedFields =
+        fields.where((field) {
+          if (field is String) return field.trim().isNotEmpty;
+          if (field is bool) return field == true;
+          return field != null;
+        }).length;
+
     return completedFields / fields.length;
+  }
+
+  void _openAvatarPreview(String imageUrl) {
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.92),
+      builder:
+          (ctx) => Dialog.fullscreen(
+            backgroundColor: Colors.transparent,
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    child: CachedNetworkImage(
+                      imageUrl: imageUrl,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 16,
+                  right: 16,
+                  child: SafeArea(
+                    child: IconButton(
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
   }
 
   @override
@@ -789,12 +900,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_isCurrentUser ? 'My Profile' : 'Profile'),
-        leading: widget.userId != null 
-            ? IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => context.pop(),
-              )
-            : null,
+        leading:
+            widget.userId != null
+                ? IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: () => context.pop(),
+                )
+                : null,
         actions: [
           if (_isCurrentUser)
             IconButton(
@@ -809,27 +921,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadUserData,
-        child: _isLoading && _userProfile == null
-            ? _buildShimmerLoader()
-            : CustomScrollView(
-                slivers: [
-                  if (_hasError || _userProfile == null)
-                    SliverFillRemaining(child: _buildErrorState())
-                  else
-                    SliverList(
-                      delegate: SliverChildListDelegate([
-                        const SizedBox(height: 16),
-                        _buildProfileHeader(),
-                        const SizedBox(height: 16),
-                        _buildActionButtons(),
-                        const SizedBox(height: 16),
-                        _buildProfileContent(),
-                      ]),
-                    ),
-                ],
-              ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: RefreshIndicator(
+              onRefresh: _loadUserData,
+              child:
+                  _isLoading && _userProfile == null
+                      ? _buildShimmerLoader()
+                      : CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          if (_hasError || _userProfile == null)
+                            SliverFillRemaining(child: _buildErrorState())
+                          else
+                            SliverList(
+                              delegate: SliverChildListDelegate([
+                                const SizedBox(height: 16),
+                                _buildProfileHeader(),
+                                const SizedBox(height: 12),
+                                _buildActionButtons(),
+                                const SizedBox(height: 12),
+                                _buildProfileContent(),
+                              ]),
+                            ),
+                        ],
+                      ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -840,10 +961,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       child: Shimmer.fromColors(
         baseColor: Colors.grey[300]!,
         highlightColor: Colors.grey[100]!,
-        child: Column(
+        child: ListView(
           children: [
             const SizedBox(height: 16),
-            CircleAvatar(radius: 60, backgroundColor: Colors.white),
+            const CircleAvatar(radius: 60, backgroundColor: Colors.white),
             const SizedBox(height: 16),
             Container(width: 200, height: 24, color: Colors.white),
             const SizedBox(height: 8),
@@ -885,11 +1006,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _isCurrentUser ? 'Create your profile' : 'Profile not found',
               style: Theme.of(context).textTheme.headlineSmall,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             if (_isCurrentUser)
               FilledButton(
                 onPressed: _navigateToEditProfile,
                 child: const Text('Get Started'),
+              )
+            else
+              OutlinedButton(
+                onPressed: _loadUserData,
+                child: const Text('Retry'),
               ),
           ],
         ),
@@ -898,40 +1024,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildProfileHeader() {
+    final avatarUrl = _userProfile?.profilePictureUrl ?? '';
+    final hasAvatar = avatarUrl.isNotEmpty;
+    final displayName =
+        _userProfile?.fullName.isNotEmpty == true
+            ? _userProfile!.fullName
+            : 'User';
+
     return Column(
       children: [
         GestureDetector(
-          onTap: _isCurrentUser ? _pickImage : null,
+          onTap:
+              _isCurrentUser
+                  ? _pickImage
+                  : (hasAvatar ? () => _openAvatarPreview(avatarUrl) : null),
           child: Stack(
             alignment: Alignment.bottomRight,
             children: [
               CircleAvatar(
                 radius: 60,
                 backgroundColor: Colors.grey[200],
-                backgroundImage: _userProfile?.profilePictureUrl != null
-                    ? CachedNetworkImageProvider(_userProfile!.profilePictureUrl!)
-                    : null,
-                child: _userProfile?.profilePictureUrl == null
-                    ? const Icon(Icons.person, size: 50, color: Colors.grey)
-                    : null,
+                backgroundImage:
+                    hasAvatar ? CachedNetworkImageProvider(avatarUrl) : null,
+                child:
+                    !hasAvatar
+                        ? const Icon(Icons.person, size: 50, color: Colors.grey)
+                        : null,
               ),
-              if (_isLoading && _newProfileImage != null)
-                const Positioned.fill(
-                  child: CircularProgressIndicator()
+              if (_isUploadingPhoto)
+                Positioned.fill(
+                  child: ClipOval(
+                    child: Container(
+                      color: Colors.black45,
+                      child: const Center(
+                        child: CircularProgressIndicator(color: Colors.white),
+                      ),
+                    ),
+                  ),
                 ),
-              if (_isCurrentUser && !_isLoading)
+              if (_isCurrentUser && !_isUploadingPhoto)
                 Container(
                   padding: const EdgeInsets.all(8),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     color: Colors.blue,
                     shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 2),
                   ),
                   child: const Icon(Icons.edit, size: 16, color: Colors.white),
                 ),
-              if (_userProfile?.isOnline == true)
+              if (!_isCurrentUser && _userProfile?.isOnline == true)
                 Positioned(
-                  bottom: _isCurrentUser ? 20 : 0,
-                  right: _isCurrentUser ? 20 : 0,
+                  bottom: 4,
+                  right: 4,
                   child: Container(
                     width: 16,
                     height: 16,
@@ -947,11 +1091,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const SizedBox(height: 16),
         Text(
-          _userProfile?.fullName ?? 'No Name',
+          displayName,
           style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
           textAlign: TextAlign.center,
         ),
-        if (_userProfile != null && _userProfile!.location.isNotEmpty) ...[
+        if (_userProfile != null && _userProfile!.location.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
@@ -959,8 +1103,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               style: TextStyle(color: Colors.grey[600], fontSize: 16),
             ),
           ),
-        ],
-        if (_userProfile?.age != null) ...[
+        if (_userProfile?.age != null)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
@@ -968,7 +1111,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               style: TextStyle(color: Colors.grey[600], fontSize: 16),
             ),
           ),
-        ],
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Row(
@@ -977,7 +1119,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const Icon(Icons.favorite, color: Colors.pink, size: 16),
               const SizedBox(width: 4),
               Text(
-                '$_likesCount likes',
+                '$_likesCount ${_likesCount == 1 ? 'like' : 'likes'}',
                 style: TextStyle(
                   color: Colors.grey[600],
                   fontSize: 14,
@@ -999,8 +1141,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     value: _profileCompletion,
                     backgroundColor: Colors.grey[200],
                     valueColor: AlwaysStoppedAnimation<Color>(
-                      _profileCompletion > 0.7 ? Colors.green : 
-                      _profileCompletion > 0.4 ? Colors.orange : Colors.red,
+                      _profileCompletion > 0.7
+                          ? Colors.green
+                          : _profileCompletion > 0.4
+                          ? Colors.orange
+                          : Colors.red,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1008,8 +1153,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     'Profile ${(_profileCompletion * 100).toStringAsFixed(0)}% complete - Tap to improve!',
                     style: TextStyle(
                       fontSize: 12,
-                      color: _profileCompletion > 0.7 ? Colors.green : 
-                            _profileCompletion > 0.4 ? Colors.orange : Colors.red,
+                      color:
+                          _profileCompletion > 0.7
+                              ? Colors.green
+                              : _profileCompletion > 0.4
+                              ? Colors.orange
+                              : Colors.red,
                       fontWeight: FontWeight.w500,
                     ),
                     textAlign: TextAlign.center,
@@ -1044,12 +1193,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
             title: 'Looking For',
             children: [
               Text(
-                _userProfile?.interestedIn ?? 'Not specified',
+                _userProfile?.interestedIn?.isNotEmpty == true
+                    ? _userProfile!.interestedIn!
+                    : 'Not specified',
                 style: const TextStyle(fontSize: 16),
               ),
             ],
           ),
-          if ((_userProfile?.hobbies?.isNotEmpty ?? false)) ...[
+          if (_userProfile?.hobbies?.isNotEmpty ?? false) ...[
             const SizedBox(height: 16),
             _buildHobbiesSection(),
           ],
@@ -1107,19 +1258,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: _userProfile!.hobbies!
-              .map((hobby) => Chip(
-                    label: Text(hobby),
-                    backgroundColor: Colors.blue[50],
-                  ))
-              .toList(),
+          children:
+              _userProfile!.hobbies!
+                  .map(
+                    (hobby) => Chip(
+                      label: Text(hobby),
+                      backgroundColor: Colors.blue[50],
+                    ),
+                  )
+                  .toList(),
         ),
       ],
     );
   }
 
   Widget _buildInfoRow(String label, String? value) {
-    if (value == null || value.isEmpty) return const SizedBox();
+    if (value == null || value.trim().isEmpty) return const SizedBox.shrink();
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),

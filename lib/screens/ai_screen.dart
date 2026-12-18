@@ -176,26 +176,6 @@ class _AIScreenState extends State<AIScreen>
       isRecommended: false,
       provider: 'gemini',
     ),
-
-    // ── Gemma Open Models (No Search Tool Support) ─────────
-    GeminiModel(
-      id: 'gemma-4-31b-it',
-      name: 'Gemma 4 31B',
-      description: 'Open multimodal reasoning (Zero-cost fallback)',
-      priority: 'Open',
-      bestFor: 'General reasoning & coding',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
-    GeminiModel(
-      id: 'gemma-4-26b-a4b-it',
-      name: 'Gemma 4 26B A4B',
-      description: 'Fast open MoE model (Zero-cost fallback)',
-      priority: 'Open',
-      bestFor: 'Low-latency reasoning',
-      isRecommended: false,
-      provider: 'gemini',
-    ),
   ];
 
   final List<GlobalKey> _messageKeys = [];
@@ -294,9 +274,7 @@ class _AIScreenState extends State<AIScreen>
       // aiProxy maps google_search -> browser_search for Groq models.
       return true;
     }
-    if (modelId.startsWith('gemma-')) {
-      return false;
-    }
+   
     if (modelId == 'gemini-2.5-flash-lite' ||
         modelId == 'gemini-robotics-er-2-preview') {
       return true;
@@ -1303,8 +1281,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     final headers = {'Content-Type': 'application/json'};
 
     final bool wantSearchTool = _willUseSearchForModel(_selectedModel, provider);
-    final int maxOutTokens =
-        _selectedModel.startsWith('gemma-') ? 32768 : 65536;
+  const int maxOutTokens = 65536;
     final String? fastThinkingLevel =
         provider == 'gemini' ? _fastThinkingLevelForModel(_selectedModel) : null;
 

@@ -1,7 +1,7 @@
 // lib/services/firebase_service.dart
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 class FirebaseService {
   static FirebaseService? _instance;
@@ -13,18 +13,25 @@ class FirebaseService {
 
   FirebaseService._internal();
 
+  // Check if Firebase has been initialized on the current platform
+  bool get isFirebaseAvailable {
+    try {
+      return Firebase.apps.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Get Firebase instances
   FirebaseAuth get auth => FirebaseAuth.instance;
   FirebaseFirestore get firestore => FirebaseFirestore.instance;
 
-  // Check if Firebase is available on current platform
-  bool get isFirebaseAvailable {
-    // On web, Firebase is available if we're not in a test environment
-    if (kIsWeb) return true;
-    // On mobile, check if Firebase is initialized
-    return true; // Or add specific checks
-  }
+  // Safe current user getters
+  User? get currentUser =>
+      isFirebaseAvailable ? FirebaseAuth.instance.currentUser : null;
+
+  String? get currentUserId => currentUser?.uid;
 
   // Check if user is authenticated
-  bool get isAuthenticated => FirebaseAuth.instance.currentUser != null;
+  bool get isAuthenticated => currentUser != null;
 }
