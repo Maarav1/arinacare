@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:arina_cave/constants/app_constants.dart';
 import 'package:arina_cave/core/models/post_model.dart';
-import 'package:arina_cave/core/services/auto_delete_service.dart';
+
 import 'package:arina_cave/core/services/firestore_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -142,7 +142,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
       );
 
       await FirestoreService.createPost(post);
-      await AutoDeleteService.schedulePostAutoDelete(post.id);
+      
 
       if (mounted) {
         _showSuccess(AppConstants.successPostCreate);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
@@ -5,20 +7,31 @@ import 'package:just_audio/just_audio.dart';
 class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
   final AudioPlayer _player = AudioPlayer();
   String? _currentStreamUrl;
+  int _loadRequestId = 0;
+
+  late final StreamSubscription<PlaybackEvent> _playbackEventSub;
+  late final StreamSubscription<PlayerState> _playerStateSub;
 
   AudioPlayerHandler() {
-    // Pipe playback events into the audio_service playback state stream
-    _player.playbackEventStream.map(_transformEvent).pipe(playbackState);
-
-    // Listen for player completion to update state
-    _player.processingStateStream.listen((state) {
-      if (state == ProcessingState.completed) {
+    _playbackEventSub = _player.playbackEventStream.listen(
+      _broadcastPlaybackEvent,
+      onError: (Object error, StackTrace stackTrace) {
+        if (kDebugMode) {
+          debugPrint('[AudioPlayerHandler] Stream error: $error');
+        }
         playbackState.add(
           playbackState.value.copyWith(
-            processingState: AudioProcessingState.completed,
+            processingState: AudioProcessingState.error,
+            playing: false,
+            errorMessage: error.toString(),
           ),
         );
-      }
+      },
+    );
+
+    // Also listen to playerStateStream so play/pause changes reflect immediately
+    _playerStateSub = _player.playerStateStream.listen((_) {
+      _broadcastPlaybackEvent(_player.playbackEvent);
     });
   }
 
@@ -29,77 +42,113 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
     String artist,
     String imageUrl,
   ) async {
-    if (url.isEmpty) {
+    final cleanUrl = url.trim();
+    final Uri? streamUri = Uri.tryParse(cleanUrl);
+    if (cleanUrl.isEmpty ||
+        streamUri == null ||
+        !(streamUri.isScheme('http') || streamUri.isScheme('https'))) {
       if (kDebugMode) {
-        print('[AudioPlayerHandler] playStation called with empty URL');
+        debugPrint('[AudioPlayerHandler] Invalid station URL: "$url"');
       }
-      return;
+      throw ArgumentError('Invalid radio stream URL');
     }
 
-    _currentStreamUrl = url;
+    final int requestId = ++_loadRequestId;
+    _currentStreamUrl = cleanUrl;
 
-    // Update the media item so the notification shows correct info
-    final Uri? artUri = imageUrl.isNotEmpty ? Uri.tryParse(imageUrl) : null;
+    final Uri? artUri =
+        imageUrl.trim().isNotEmpty ? Uri.tryParse(imageUrl.trim()) : null;
 
     mediaItem.add(
       MediaItem(
-        id: Uri.encodeComponent(url),
-        title: title.isNotEmpty ? title : 'Unknown Station',
-        artist: artist.isNotEmpty ? artist : 'Live Radio',
+        id: Uri.encodeComponent(cleanUrl),
+        title: title.trim().isNotEmpty ? title.trim() : 'Unknown Station',
+        artist: artist.trim().isNotEmpty ? artist.trim() : 'Live Radio',
         album: 'ArinaCave Radio',
         artUri: artUri,
-        // Mark as live stream so duration is not shown
         duration: null,
-        extras: <String, dynamic>{'streamUrl': url, 'isLive': true},
+        extras: <String, dynamic>{'streamUrl': cleanUrl, 'isLive': true},
+      ),
+    );
+
+    // Show loading state immediately in notification & listeners
+    playbackState.add(
+      playbackState.value.copyWith(
+        processingState: AudioProcessingState.loading,
+        playing: false,
       ),
     );
 
     try {
-      // Stop any existing playback cleanly before loading new source
-      await _player.stop();
-      await _player.setAudioSource(AudioSource.uri(Uri.parse(url)));
-      await _player.play();
+      await _player.setAudioSource(AudioSource.uri(streamUri));
+
+      // Abort if user switched stations while this one was loading
+      if (requestId != _loadRequestId) return;
+
+      // Do NOT await _player.play() because it only completes when stopped/paused
+      unawaited(
+        _player.play().catchError((Object e) {
+          if (kDebugMode) {
+            debugPrint('[AudioPlayerHandler] Async play error: $e');
+          }
+        }),
+      );
 
       if (kDebugMode) {
-        print('[AudioPlayerHandler] Now playing: $title — $url');
+        debugPrint('[AudioPlayerHandler] Now playing: $title — $cleanUrl');
+      }
+    } on PlayerInterruptedException catch (e) {
+      // Expected when the user quickly switches to another station
+      if (kDebugMode) {
+        debugPrint(
+          '[AudioPlayerHandler] Station load interrupted: ${e.message}',
+        );
       }
     } on PlayerException catch (e) {
-      if (kDebugMode) {
-        print(
-          '[AudioPlayerHandler] PlayerException: ${e.message} (code: ${e.code})',
+      if (requestId == _loadRequestId) {
+        playbackState.add(
+          playbackState.value.copyWith(
+            processingState: AudioProcessingState.error,
+            playing: false,
+            errorMessage: e.message,
+          ),
         );
       }
       rethrow;
-    } on PlayerInterruptedException catch (e) {
-      if (kDebugMode) {
-        print('[AudioPlayerHandler] PlayerInterruptedException: ${e.message}');
-      }
-      rethrow;
     } catch (e) {
-      if (kDebugMode) {
-        print('[AudioPlayerHandler] Unexpected error playing station: $e');
+      if (requestId == _loadRequestId) {
+        playbackState.add(
+          playbackState.value.copyWith(
+            processingState: AudioProcessingState.error,
+            playing: false,
+            errorMessage: e.toString(),
+          ),
+        );
       }
       rethrow;
     }
   }
 
-  /// Transforms a just_audio PlaybackEvent into an audio_service PlaybackState
+  void _broadcastPlaybackEvent(PlaybackEvent event) {
+    if (playbackState.isClosed) return;
+    playbackState.add(_transformEvent(event));
+  }
+
   PlaybackState _transformEvent(PlaybackEvent event) {
+    final playing = _player.playing;
     return PlaybackState(
       controls: [
-        MediaControl.rewind,
-        if (_player.playing) MediaControl.pause else MediaControl.play,
+        if (playing) MediaControl.pause else MediaControl.play,
         MediaControl.stop,
-        MediaControl.fastForward,
       ],
       systemActions: const {
-        MediaAction.seek,
-        MediaAction.seekForward,
-        MediaAction.seekBackward,
+        MediaAction.play,
+        MediaAction.pause,
+        MediaAction.stop,
       },
-      androidCompactActionIndices: const [1, 2],
+      androidCompactActionIndices: const [0, 1],
       processingState: _mapProcessingState(_player.processingState),
-      playing: _player.playing,
+      playing: playing,
       updatePosition: _player.position,
       bufferedPosition: _player.bufferedPosition,
       speed: _player.speed,
@@ -107,7 +156,6 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
-  /// Maps just_audio ProcessingState to audio_service AudioProcessingState
   AudioProcessingState _mapProcessingState(ProcessingState state) {
     switch (state) {
       case ProcessingState.idle:
@@ -120,9 +168,6 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
         return AudioProcessingState.ready;
       case ProcessingState.completed:
         return AudioProcessingState.completed;
-      // ignore: unreachable_switch_default
-      default:
-        return AudioProcessingState.idle;
     }
   }
 
@@ -130,28 +175,27 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> play() async {
-    if (_currentStreamUrl == null) {
+    final url = _currentStreamUrl;
+    if (url == null || url.isEmpty) {
       if (kDebugMode) {
-        print('[AudioPlayerHandler] play() called but no stream URL is set.');
+        debugPrint('[AudioPlayerHandler] play() called with no stream URL.');
       }
       return;
     }
 
-    // If the player is idle (was stopped), reload the stream before playing
     if (_player.processingState == ProcessingState.idle) {
-      try {
-        await _player.setAudioSource(
-          AudioSource.uri(Uri.parse(_currentStreamUrl!)),
-        );
-      } catch (e) {
-        if (kDebugMode) {
-          print('[AudioPlayerHandler] Error reloading source on play(): $e');
-        }
-        rethrow;
-      }
+      final uri = Uri.tryParse(url);
+      if (uri == null) return;
+      await _player.setAudioSource(AudioSource.uri(uri));
     }
 
-    await _player.play();
+    unawaited(
+      _player.play().catchError((Object e) {
+        if (kDebugMode) {
+          debugPrint('[AudioPlayerHandler] Error during play(): $e');
+        }
+      }),
+    );
   }
 
   @override
@@ -161,17 +205,17 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> stop() async {
+    _loadRequestId++;
     await _player.stop();
-    // Reset currentStreamUrl tracking so play() knows state is fully stopped
-    _currentStreamUrl = null;
 
-    // Explicitly push idle state to notification
-    playbackState.add(
-      playbackState.value.copyWith(
-        processingState: AudioProcessingState.idle,
-        playing: false,
-      ),
-    );
+    if (!playbackState.isClosed) {
+      playbackState.add(
+        playbackState.value.copyWith(
+          processingState: AudioProcessingState.idle,
+          playing: false,
+        ),
+      );
+    }
 
     await super.stop();
   }
@@ -196,9 +240,9 @@ class AudioPlayerHandler extends BaseAudioHandler with SeekHandler {
     await stop();
   }
 
-  /// Dispose internal audio player when handler is no longer needed.
-  /// Call this when the app fully terminates, not just navigates away.
   Future<void> dispose() async {
+    await _playbackEventSub.cancel();
+    await _playerStateSub.cancel();
     await _player.dispose();
   }
 }

@@ -1,12 +1,129 @@
-import 'package:arina_cave/screens/home_screen.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-class MenuScreen extends StatelessWidget {
+class MenuScreen extends StatefulWidget {
   const MenuScreen({super.key});
+
+  @override
+  State<MenuScreen> createState() => _MenuScreenState();
+}
+
+class _MenuScreenState extends State<MenuScreen> {
+  bool _isSigningOut = false;
+
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _handleSignOut() async {
+    if (_isSigningOut) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isSigningOut = true);
+
+    try {
+      final currentUser = FirebaseAuth.instance.currentUser;
+      if (currentUser != null) {
+        // Best-effort offline status update; never block sign-out if this fails
+        try {
+          await FirebaseFirestore.instance
+              .collection('users')
+              .doc(currentUser.uid)
+              .set({
+                'isOnline': false,
+                'lastSeen': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true))
+              .timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+
+      await FirebaseAuth.instance.signOut();
+
+      if (mounted) {
+        context.go('/login');
+      }
+    } catch (_) {
+      if (mounted) {
+        _showSnack('Error signing out. Please try again.', isError: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSigningOut = false);
+      }
+    }
+  }
+
+
+  void _showHelpDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Help & Support'),
+        content: const Text(
+          'Need help with your account, posts, or privacy?\n\n'
+          '• Pull down on feeds to refresh content.\n'
+          '• Update your profile anytime from My Profile → Edit.\n'
+          '• If your session gets out of sync, Sign Out and sign back in.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAboutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('About ArinaCave'),
+        content: const Text(
+          'ArinaCave v1.0.0\n\n'
+          'Connect with friends, share posts, listen to live radio, read news, and browse the web—all in one app.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -20,309 +137,225 @@ class MenuScreen extends StatelessWidget {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/home');
+            }
+          },
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // User profile section
-          if (currentUser != null)
-            FutureBuilder<DocumentSnapshot>(
-              future:
-                  FirebaseFirestore.instance
-                      .collection('users')
-                      .doc(currentUser.uid)
-                      .get(),
-              builder: (context, snapshot) {
-                String userName = 'User';
-                String? profileImageUrl;
-
-                if (snapshot.hasData && snapshot.data!.exists) {
-                  final userData = snapshot.data!;
-                  userName =
-                      userData['fullName'] ??
-                      userData['email']?.toString().split('@')[0] ??
-                      'User';
-                  profileImageUrl = userData['profilePictureUrl'];
-                }
-
-                return Card(
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      radius: 24,
-                      backgroundImage:
-                          profileImageUrl != null
-                              ? CachedNetworkImageProvider(profileImageUrl)
-                              : null,
-                      backgroundColor: Colors.blue.shade100,
-                      child:
-                          profileImageUrl == null
-                              ? Text(
-                                userName[0].toUpperCase(),
-                                style: TextStyle(
-                                  color: Colors.blue,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              )
-                              : null,
-                    ),
-                    title: Text(
-                      userName,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
-                    subtitle: Text(currentUser.email ?? ''),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => context.push('/profile'),
-                  ),
-                );
-              },
-            ),
-
-          const SizedBox(height: 20),
-
-          // Main Menu Items
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              'Features',
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.smart_toy,
-            iconColor: Colors.purple,
-            title: 'AI Assistant',
-            subtitle: 'Get help from AI assistant',
-            route: '/ai',
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.newspaper,
-            iconColor: Colors.grey, // Different color
-            title: 'Web News',
-            subtitle: 'Browse news websites',
-            route: '/news', // This goes to WebView news
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.public,
-            iconColor: Colors.blue, // Browser color
-            title: 'ArinaCave Browser',
-            subtitle: 'Browse the web with ArinaCave browser',
-            route: '/browser',
-          ),
-
-          // New NewsAPI Screen
-          _buildMenuItem(
-            context,
-            icon: Icons.article,
-            iconColor: Colors.blueAccent, // Different color
-            title: 'Smart News',
-            subtitle: 'Fast news from multiple sources',
-            route: '/news-api', // This goes to NewsAPI screen
-          ),
-
-          // Add Radio menu item here
-          _buildMenuItem(
-            context,
-            icon: Icons.radio,
-            iconColor: Colors.red, // Radio icon color
-            title: 'Radio',
-            subtitle: 'Listen to radio stations',
-            route: '/radio', // Add this route to your GoRouter configuration
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.settings,
-            iconColor: Colors.grey,
-            title: 'Settings',
-            subtitle: 'App settings and preferences',
-            route: '/settings',
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.help,
-            iconColor: Colors.orange,
-            title: 'Help & Support',
-            subtitle: 'Get help and contact support',
-            route: '/help',
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.info,
-            iconColor: Colors.teal,
-            title: 'About',
-            subtitle: 'About ArinaCave app',
-            route: '/about',
-          ),
-          _buildMenuItem(
-            context,
-            icon: Icons.storage,
-            iconColor: Colors.deepPurple,
-            title: 'SQL Database',
-            subtitle: 'Manage local SQL database',
-            route: '/sql',
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.privacy_tip,
-            iconColor: Colors.green,
-            title: 'Privacy Policy',
-            subtitle: 'View our privacy policy',
-            route: '/privacy',
-          ),
-
-          _buildMenuItem(
-            context,
-            icon: Icons.description,
-            iconColor: Colors.indigo,
-            title: 'Terms of Service',
-            subtitle: 'Read terms and conditions',
-            route: '/terms',
-          ),
-
-          const SizedBox(height: 20),
-
-          // Coming Soon Section
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              'Coming Soon',
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-
-          Card(
-            child: Padding(
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: ListView(
               padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '🚀 More Features Coming Soon!',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.blue,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'We\'re cooking up something amazing for you! '
-                    'Stay tuned for exciting updates and new functionalities.',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey,
-                      height: 1.5,
-                    ),
-                  ),
-                  const SizedBox(height: 15),
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'We\'ll notify you when new features arrive!',
+              children: [
+                if (currentUser != null)
+                  FutureBuilder<DocumentSnapshot>(
+                    future: FirebaseFirestore.instance
+                        .collection('users')
+                        .doc(currentUser.uid)
+                        .get(),
+                    builder: (context, snapshot) {
+                      String userName =
+                          currentUser.displayName?.trim().isNotEmpty == true
+                              ? currentUser.displayName!.trim()
+                              : (currentUser.email?.split('@')[0] ?? 'User');
+                      String profileImageUrl = '';
+
+                      if (snapshot.hasData && snapshot.data!.exists) {
+                        final data =
+                            (snapshot.data!.data() as Map<String, dynamic>?) ??
+                            {};
+                        userName =
+                            (data['fullName'] as String?)?.trim().isNotEmpty ==
+                                    true
+                                ? (data['fullName'] as String).trim()
+                                : (data['firstName'] as String?)
+                                            ?.trim()
+                                            .isNotEmpty ==
+                                        true
+                                    ? (data['firstName'] as String).trim()
+                                    : userName;
+                        profileImageUrl =
+                            (data['profilePictureUrl'] as String?) ?? '';
+                      }
+
+                      final initial = userName.isNotEmpty
+                          ? userName[0].toUpperCase()
+                          : 'U';
+
+                      return Card(
+                        child: ListTile(
+                          leading: CircleAvatar(
+                            radius: 24,
+                            backgroundImage: profileImageUrl.isNotEmpty
+                                ? CachedNetworkImageProvider(profileImageUrl)
+                                : null,
+                            backgroundColor: Colors.blue.shade100,
+                            child: profileImageUrl.isEmpty
+                                ? Text(
+                                    initial,
+                                    style: const TextStyle(
+                                      color: Colors.blue,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  )
+                                : null,
                           ),
+                          title: Text(
+                            userName,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                            ),
+                          ),
+                          subtitle: Text(currentUser.email ?? ''),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => context.push('/profile'),
                         ),
                       );
                     },
-                    icon: const Icon(Icons.notifications_active),
-                    label: const Text('Notify Me'),
                   ),
-                ],
-              ),
-            ),
-          ),
 
-          const SizedBox(height: 30),
+                const SizedBox(height: 20),
 
-          // Sign Out Button
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: ElevatedButton.icon(
-              onPressed: () async {
-                try {
-                  if (currentUser != null) {
-                    await FirebaseFirestore.instance
-                        .collection('users')
-                        .doc(currentUser.uid)
-                        .update({
-                          'isOnline': false,
-                          'lastSeen': DateTime.now(),
-                        });
-                  }
-
-                  await FirebaseAuth.instance.signOut();
-                  if (context.mounted) {
-                    context.go('/login');
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    AppUtils.showSnackBar(
-                      context,
-                      'Error signing out',
-                      isError: true,
-                    );
-                  }
-                }
-              },
-              icon: const Icon(Icons.exit_to_app),
-              label: const Text('Sign Out'),
-              style: ElevatedButton.styleFrom(
-                foregroundColor: Colors.red,
-                backgroundColor: Colors.red.shade50,
-                padding: const EdgeInsets.symmetric(vertical: 15),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Text(
+                    'Features',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                 ),
-              ),
+
+                _buildMenuItem(
+                  icon: Icons.smart_toy,
+                  iconColor: Colors.purple,
+                  title: 'AI Assistant',
+                  subtitle: 'Get help from AI assistant',
+                  onTap: () => context.push('/ai'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.newspaper,
+                  iconColor: Colors.blueGrey,
+                  title: 'Web News',
+                  subtitle: 'Browse news websites',
+                  onTap: () => context.push('/news'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.public,
+                  iconColor: Colors.blue,
+                  title: 'ArinaCave Browser',
+                  subtitle: 'Browse the web with ArinaCave browser',
+                  onTap: () => context.push('/browser'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.article,
+                  iconColor: Colors.blueAccent,
+                  title: 'Smart News',
+                  subtitle: 'Fast news from multiple sources',
+                  onTap: () => context.push('/news-api'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.radio,
+                  iconColor: Colors.red,
+                  title: 'Radio',
+                  subtitle: 'Listen to live radio stations',
+                  onTap: () => context.push('/radio'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.settings,
+                  iconColor: Colors.grey,
+                  title: 'Settings',
+                  subtitle: 'Account settings and preferences',
+                  onTap: () => context.push('/settings')
+                ),
+                _buildMenuItem(
+                  icon: Icons.help_outline,
+                  iconColor: Colors.orange,
+                  title: 'Help & Support',
+                  subtitle: 'Get help and tips',
+                  onTap: _showHelpDialog,
+                ),
+                _buildMenuItem(
+                  icon: Icons.info_outline,
+                  iconColor: Colors.teal,
+                  title: 'About',
+                  subtitle: 'About ArinaCave app',
+                  onTap: _showAboutDialog,
+                ),
+                _buildMenuItem(
+                  icon: Icons.privacy_tip_outlined,
+                  iconColor: Colors.green,
+                  title: 'Privacy Policy',
+                  subtitle: 'View our privacy policy',
+                  onTap: () => context.push('/privacy'),
+                ),
+                _buildMenuItem(
+                  icon: Icons.description_outlined,
+                  iconColor: Colors.indigo,
+                  title: 'Terms of Service',
+                  subtitle: 'Read terms and conditions',
+                  onTap: () => context.push('/terms'),
+                ),
+
+                const SizedBox(height: 24),
+
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: ElevatedButton.icon(
+                    onPressed: _isSigningOut ? null : _handleSignOut,
+                    icon: _isSigningOut
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.red,
+                            ),
+                          )
+                        : const Icon(Icons.exit_to_app),
+                    label: Text(_isSigningOut ? 'Signing Out...' : 'Sign Out'),
+                    style: ElevatedButton.styleFrom(
+                      foregroundColor: Colors.red,
+                      backgroundColor: Colors.red.shade50,
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 20),
+                const Center(
+                  child: Text(
+                    'ArinaCave v1.0.0',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
             ),
           ),
-
-          const SizedBox(height: 20),
-
-          // Version info
-          Center(
-            child: Text(
-              'ArinaCave v1.0.0',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-          ),
-
-          const SizedBox(height: 20),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildMenuItem(
-    BuildContext context, {
+  Widget _buildMenuItem({
     required IconData icon,
     required Color iconColor,
     required String title,
     required String subtitle,
-    required String route,
+    required VoidCallback onTap,
   }) {
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -331,15 +364,15 @@ class MenuScreen extends StatelessWidget {
           width: 40,
           height: 40,
           decoration: BoxDecoration(
-            color: iconColor.withValues(),
-            borderRadius: BorderRadius.circular(8),
+            color: iconColor.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(icon, color: iconColor),
         ),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
         subtitle: Text(subtitle),
         trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-        onTap: () => context.push(route),
+        onTap: onTap,
       ),
     );
   }

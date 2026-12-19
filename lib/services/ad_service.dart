@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
+
 import 'package:flutter/foundation.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 class AdService {
   static AdService? _instance;
@@ -13,26 +14,35 @@ class AdService {
   static const String _interstitialAdUnitId =
       'ca-app-pub-1472609237394607/5863485201';
 
+  static bool get _isSupportedMobilePlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   InterstitialAd? _interstitialAd;
   bool _isInterstitialLoading = false;
   Timer? _intervalTimer;
+  DateTime? _lastInterstitialShown;
+  static const Duration _minCooldown = Duration(seconds: 60);
 
-  // Callback for when interstitial is ready to show
-  Function()? onInterstitialReady;
+  VoidCallback? onInterstitialReady;
 
   // ========== BANNER AD ==========
-  BannerAd createBannerAd() {
+  BannerAd createBannerAd({
+    VoidCallback? onLoaded,
+    void Function(LoadAdError error)? onFailed,
+  }) {
     return BannerAd(
       adUnitId: _bannerAdUnitId,
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
         onAdLoaded: (ad) {
-          if (kDebugMode) print('✅ Banner ad loaded');
+          onLoaded?.call();
         },
         onAdFailedToLoad: (ad, error) {
-          if (kDebugMode) print('❌ Banner ad failed: $error');
           ad.dispose();
+          onFailed?.call(error);
         },
       ),
     );
@@ -40,10 +50,13 @@ class AdService {
 
   // ========== INTERSTITIAL AD ==========
   void loadInterstitialAd() {
-    if (_isInterstitialLoading) return;
-    _isInterstitialLoading = true;
+    if (!_isSupportedMobilePlatform ||
+        _isInterstitialLoading ||
+        _interstitialAd != null) {
+      return;
+    }
 
-    if (kDebugMode) print('📢 Loading interstitial ad...');
+    _isInterstitialLoading = true;
 
     InterstitialAd.load(
       adUnitId: _interstitialAdUnitId,
@@ -52,31 +65,20 @@ class AdService {
         onAdLoaded: (ad) {
           _interstitialAd = ad;
           _isInterstitialLoading = false;
-          if (kDebugMode) print('✅ Interstitial ad loaded');
-
-          // Notify that interstitial is ready
           onInterstitialReady?.call();
 
           ad.fullScreenContentCallback = FullScreenContentCallback(
-            onAdDismissedFullScreenContent: (ad) {
-              ad.dispose();
-              _interstitialAd = null;
-              if (kDebugMode) print('👋 Interstitial ad dismissed');
-              // Load next ad for next time
+            onAdDismissedFullScreenContent: (shownAd) {
+              shownAd.dispose();
               loadInterstitialAd();
             },
-            onAdFailedToShowFullScreenContent: (ad, error) {
-              if (kDebugMode) print('❌ Failed to show interstitial: $error');
-              ad.dispose();
-              _interstitialAd = null;
-              _isInterstitialLoading = false;
-              // Load next ad
+            onAdFailedToShowFullScreenContent: (shownAd, error) {
+              shownAd.dispose();
               loadInterstitialAd();
             },
           );
         },
         onAdFailedToLoad: (error) {
-          if (kDebugMode) print('❌ Interstitial ad failed to load: $error');
           _isInterstitialLoading = false;
           _interstitialAd = null;
         },
@@ -85,43 +87,92 @@ class AdService {
   }
 
   void showInterstitialAd() {
-    if (_interstitialAd != null) {
-      if (kDebugMode) print('📺 Showing interstitial ad');
-      _interstitialAd!.show();
-    } else {
-      if (kDebugMode) print('⚠️ Interstitial ad not ready, loading now');
+    if (!_isSupportedMobilePlatform) return;
+
+    final ad = _interstitialAd;
+    if (ad == null) {
+      preloadInterstitial();
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastInterstitialShown != null &&
+        now.difference(_lastInterstitialShown!) < _minCooldown) {
+      return;
+    }
+
+    _interstitialAd = null;
+    _lastInterstitialShown = now;
+
+    try {
+      ad.show();
+    } catch (_) {
+      ad.dispose();
       loadInterstitialAd();
     }
   }
 
-  // Show interstitial if ready, otherwise just execute callback
   void showInterstitialIfReady(VoidCallback onComplete) {
-    if (_interstitialAd != null) {
-      // Store callback to execute after ad closes
-      final originalCallback = _interstitialAd?.fullScreenContentCallback;
-      _interstitialAd?.fullScreenContentCallback = FullScreenContentCallback(
-        onAdDismissedFullScreenContent: (ad) {
-          originalCallback?.onAdDismissedFullScreenContent?.call(ad);
-          onComplete();
-        },
-        onAdFailedToShowFullScreenContent: (ad, error) {
-          originalCallback?.onAdFailedToShowFullScreenContent?.call(ad, error);
-          onComplete();
-        },
-      );
-      _interstitialAd!.show();
-    } else {
-      // No ad ready, just execute callback
+    if (!_isSupportedMobilePlatform) {
       onComplete();
+      return;
+    }
+
+    final ad = _interstitialAd;
+    if (ad == null) {
+      preloadInterstitial();
+      onComplete();
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastInterstitialShown != null &&
+        now.difference(_lastInterstitialShown!) < _minCooldown) {
+      onComplete();
+      return;
+    }
+
+    _interstitialAd = null;
+    _lastInterstitialShown = now;
+
+    bool completed = false;
+    void finishOnce() {
+      if (!completed) {
+        completed = true;
+        onComplete();
+      }
+    }
+
+    final originalCallback = ad.fullScreenContentCallback;
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (shownAd) {
+        originalCallback?.onAdDismissedFullScreenContent?.call(shownAd);
+        finishOnce();
+      },
+      onAdFailedToShowFullScreenContent: (shownAd, error) {
+        originalCallback?.onAdFailedToShowFullScreenContent?.call(
+          shownAd,
+          error,
+        );
+        finishOnce();
+      },
+    );
+
+    try {
+      ad.show();
+    } catch (_) {
+      ad.dispose();
+      loadInterstitialAd();
+      finishOnce();
     }
   }
 
-  // ========== INTERVAL TIMER (every 5 minutes) ==========
   void startIntervalTimer() {
+    if (!_isSupportedMobilePlatform) return;
     _intervalTimer?.cancel();
-    _intervalTimer = Timer.periodic(const Duration(minutes: 5), (timer) {
-      if (kDebugMode) print('⏰ 5 minutes passed, showing interstitial ad');
-      showInterstitialAd();
+    preloadInterstitial();
+    _intervalTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      preloadInterstitial();
     });
   }
 
@@ -130,15 +181,17 @@ class AdService {
     _intervalTimer = null;
   }
 
-  // Preload interstitial for next time
   void preloadInterstitial() {
+    if (!_isSupportedMobilePlatform) return;
     if (_interstitialAd == null && !_isInterstitialLoading) {
       loadInterstitialAd();
     }
   }
 
   void dispose() {
-    _intervalTimer?.cancel();
+    stopIntervalTimer();
     _interstitialAd?.dispose();
+    _interstitialAd = null;
+    _isInterstitialLoading = false;
   }
 }

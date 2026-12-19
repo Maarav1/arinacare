@@ -1,93 +1,120 @@
 import 'dart:convert';
-import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart';
+
 import 'package:arina_cave/core/database/app_database.dart';
+import 'package:cloud_firestore/cloud_firestore.dart'
+    show DocumentReference, GeoPoint, Timestamp;
+import 'package:drift/drift.dart';
 
 class PostCacheService {
   final AppDatabase _database;
-  
+
   PostCacheService(this._database);
+
+  dynamic _sanitizeValue(dynamic value) {
+    if (value == null || value is num || value is String || value is bool) {
+      return value;
+    }
+    if (value is Timestamp) {
+      return value.toDate().toIso8601String();
+    }
+    if (value is DateTime) {
+      return value.toIso8601String();
+    }
+    if (value is GeoPoint) {
+      return {'latitude': value.latitude, 'longitude': value.longitude};
+    }
+    if (value is DocumentReference) {
+      return value.path;
+    }
+    if (value is List) {
+      return value.map(_sanitizeValue).toList();
+    }
+    if (value is Map) {
+      return value.map(
+        (key, val) => MapEntry(key.toString(), _sanitizeValue(val)),
+      );
+    }
+    return value.toString();
+  }
 
   Future<List<Map<String, dynamic>>> getCachedPosts({int limit = 20}) async {
     try {
-      // Create query without chaining
-      final query = _database.select(_database.cachedPosts);
+      final safeLimit = limit.clamp(1, 200);
+      final query =
+          _database.select(_database.cachedPosts)
+            ..orderBy([(t) => OrderingTerm.desc(t.lastAccessed)])
+            ..limit(safeLimit);
 
-      // Apply ordering and limit separately
-      query
-        ..orderBy([(t) => OrderingTerm.desc(t.lastAccessed)])
-        ..limit(limit);
-
-      // Now execute the query
       final cached = await query.get();
-      
-      return cached.map((post) {
+      final result = <Map<String, dynamic>>[];
+
+      for (final post in cached) {
         try {
-          final data = jsonDecode(post.data) as Map<String, dynamic>;
-          return {
-            'id': post.firestoreId,
-            ...data,
-            'isCached': true,
-            'cachedAt': post.cachedAt.toIso8601String(),
-          };
-        } catch (e) {
-          return {'id': post.firestoreId, 'error': 'Failed to parse'};
+          final decoded = jsonDecode(post.data);
+          if (decoded is Map) {
+            final data = Map<String, dynamic>.from(decoded);
+            result.add({
+              'id': post.firestoreId,
+              ...data,
+              'isCached': true,
+              'cachedAt': post.cachedAt.toIso8601String(),
+            });
+          }
+        } catch (_) {
+          // Skip corrupted cache entry
         }
-      }).toList();
-    } catch (e) {
-      if (kDebugMode) print('Error getting cached posts: $e');
+      }
+
+      return result;
+    } catch (_) {
       return [];
     }
   }
-  
+
   Future<void> cachePost(Map<String, dynamic> post) async {
     try {
-      final postId = post['id'] as String? ?? '';
+      final postId = (post['id'] as String? ?? '').trim();
       if (postId.isEmpty) return;
-      
-      // Prepare data for caching
-      final postData = Map<String, dynamic>.from(post);
-      
-      // Remove internal fields that shouldn't be cached
-      postData.remove('id');
-      postData.remove('isCached');
-      postData.remove('isOffline');
-      postData.remove('isFresh');
-      postData.remove('cachedAt');
-      
-      await _database.into(_database.cachedPosts).insert(
-        CachedPostsCompanion.insert(
-          firestoreId: postId,
-          data: jsonEncode(postData),
-          cachedAt: DateTime.now(),
-          lastAccessed: DateTime.now(),
-        ),
-        mode: InsertMode.insertOrReplace,
-      );
-      
-      if (kDebugMode) print('✅ Cached post: $postId');
-    } catch (e) {
-      if (kDebugMode) print('Error caching post: $e');
-    }
+
+      final postData =
+          Map<String, dynamic>.from(post)
+            ..remove('id')
+            ..remove('isCached')
+            ..remove('isOffline')
+            ..remove('isFresh')
+            ..remove('cachedAt');
+
+      final sanitized = _sanitizeValue(postData);
+      final now = DateTime.now();
+
+      await _database
+          .into(_database.cachedPosts)
+          .insert(
+            CachedPostsCompanion.insert(
+              firestoreId: postId,
+              data: jsonEncode(sanitized),
+              cachedAt: now,
+              lastAccessed: now,
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+    } catch (_) {}
   }
-  
+
   Future<void> clearCache() async {
     try {
       await _database.delete(_database.cachedPosts).go();
-    } catch (e) {
-      if (kDebugMode) print('Error clearing cache: $e');
-    }
+    } catch (_) {}
   }
-  
+
   Future<void> updateLastAccessed(String postId) async {
+    final trimmed = postId.trim();
+    if (trimmed.isEmpty) return;
+
     try {
-      await (_database.update(_database.cachedPosts)
-        ..where((tbl) => tbl.firestoreId.equals(postId)))
-        .write(CachedPostsCompanion(
-          lastAccessed: Value(DateTime.now()),
-        ));
-    } catch (e) {
-      if (kDebugMode) print('Error updating last accessed: $e');
-    }
+      await (_database.update(_database.cachedPosts)..where(
+        (tbl) => tbl.firestoreId.equals(trimmed),
+      )).write(CachedPostsCompanion(lastAccessed: Value(DateTime.now())));
+    } catch (_) {}
   }
 }

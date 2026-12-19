@@ -1,26 +1,28 @@
 import 'dart:async';
 
+import 'package:app_links/app_links.dart';
+import 'package:arina_cave/hive_models.dart';
 import 'package:arina_cave/router/app_router.dart';
-import 'package:flutter_adsense/flutter_adsense.dart';
 import 'package:arina_cave/services/ad_service.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
-import 'package:go_router/go_router.dart';
-import 'package:app_links/app_links.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter_adsense/flutter_adsense.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+
 import 'firebase_options.dart';
-import 'package:arina_cave/hive_models.dart';
 
 // ================== GLOBAL STREAMS ==================
 final StreamController<Map<String, String>> deepLinkController =
     StreamController<Map<String, String>>.broadcast();
 
 Uri? _initialDeepLink;
+StreamSubscription<Uri>? _appLinksSubscription;
 // ====================================================
 
 Future<void> main() async {
@@ -28,96 +30,54 @@ Future<void> main() async {
     () async {
       WidgetsFlutterBinding.ensureInitialized();
 
-      // Enable edge-to-edge (skip on web)
       if (!kIsWeb) {
         _enableEdgeToEdge();
+        try {
+          await dotenv.load(fileName: '.env');
+        } catch (_) {}
       }
 
-      // Initialize core services (PARALLEL FOR SPEED)
-      // 1. Load critical config first (mobile only — web uses build-time secrets)
       if (!kIsWeb) {
         try {
-          await dotenv.load(fileName: ".env");
-        } catch (e) {
-          if (kDebugMode) print('⚠️ dotenv load skipped: $e');
-        }
+          await MobileAds.instance.initialize();
+        } catch (_) {}
+      } else {
+        try {
+          FlutterAdsense().initialize('ca-pub-1472609237394607');
+        } catch (_) {}
       }
 
-      // 2. Now initialize services that DEPEND on dotenv
-      // ===== WEB COMPATIBILITY: Only initialize MobileAds on mobile =====
-      if (!kIsWeb) {
-        await MobileAds.instance.initialize();
-      }
-
-      // Initialize AdSense for web ONLY
-      if (kIsWeb) {
-        FlutterAdsense().initialize('ca-pub-1472609237394607');
-        if (kDebugMode) {
-          print('✅ AdSense initialized for web');
-        }
-      }
-
-      // ✅ Initialize Hive with adapters FIRST
       await _initializeHiveWithAdapters();
 
-      // ✅ Then initialize Firebase
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
       );
 
-      // ===== WEB COMPATIBILITY: Only initialize AdService on mobile =====
       if (!kIsWeb) {
-        // Initialize AdService and preload first interstitial
         AdService.instance.loadInterstitialAd();
-        AdService.instance.startIntervalTimer(); // Start 5-minute timer
+        AdService.instance.startIntervalTimer();
 
-        // Show ad immediately after first frame
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          AdService.instance.showInterstitialAd();
-        });
-      }
-
-      // ===== Setup error reporting =====
-      // Skip Crashlytics on web if not configured
-      if (!kIsWeb) {
-        // Setup error reporting
-        FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterError;
+        FlutterError.onError =
+            FirebaseCrashlytics.instance.recordFlutterFatalError;
         PlatformDispatcher.instance.onError = (error, stack) {
           FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
           return true;
         };
       } else {
-        // Web fallback error handling
-        FlutterError.onError = (error) {
-          if (kDebugMode) {
-            print('Flutter Error: $error');
-          }
-        };
-        PlatformDispatcher.instance.onError = (error, stack) {
-          if (kDebugMode) {
-            print('Error: $error');
-          }
-          return true;
-        };
+        PlatformDispatcher.instance.onError = (error, stack) => true;
       }
 
-      // Handle initial deep link
       await _handleInitialDeepLink();
 
-      // RUN APP IMMEDIATELY - No database slowing things down
       runApp(const MyApp());
 
-      // Initialize deep links after app starts
       _initDeepLinks();
     },
     (error, stack) {
-      // Only send to Crashlytics if not on web
       if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
-      } else {
-        if (kDebugMode) {
-          print('Uncaught error: $error');
-        }
+        try {
+          FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+        } catch (_) {}
       }
     },
   );
@@ -125,11 +85,8 @@ Future<void> main() async {
 
 Future<void> _initializeHiveWithAdapters() async {
   try {
-    // Initialize Hive with Flutter
     await Hive.initFlutter();
 
-    // Register all adapters BEFORE opening any boxes
-    // These adapters must match the ones used in the AI screen
     if (!Hive.isAdapterRegistered(0)) {
       Hive.registerAdapter(ChatMessageHiveAdapter());
     }
@@ -139,20 +96,10 @@ Future<void> _initializeHiveWithAdapters() async {
     if (!Hive.isAdapterRegistered(2)) {
       Hive.registerAdapter(UserProfileHiveAdapter());
     }
-
-    if (kDebugMode) {
-      print('✅ Hive initialized with all adapters registered');
-    }
-  } catch (e) {
-    if (kDebugMode) {
-      print('⚠️ Hive initialization error: $e');
-      print('⚠️ Continuing without Hive for now...');
-    }
-  }
+  } catch (_) {}
 }
 
 void _enableEdgeToEdge() {
-  // Web compatibility: SystemChrome only works on mobile
   if (!kIsWeb) {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(
@@ -171,50 +118,24 @@ void _enableEdgeToEdge() {
 
 Future<void> _handleInitialDeepLink() async {
   if (kIsWeb) return;
-  final appLinks = AppLinks();
   try {
-    Uri? initialUri;
-    try {
-      initialUri = await appLinks.uriLinkStream.first.timeout(
-        const Duration(milliseconds: 500),
-      );
-    } on TimeoutException {
-      initialUri = null;
-    } catch (e) {
-      if (kDebugMode) print('Initial deep link error: $e');
-      initialUri = null;
-    }
-
-    if (initialUri != null) {
-      if (kDebugMode) print('Initial deep link: $initialUri');
-      _initialDeepLink = initialUri;
-
-      // Handle browser deep links (http/https URLs)
-      if (initialUri.scheme.startsWith('http')) {
-        _handleBrowserDeepLink(initialUri);
-      }
-    }
-  } catch (e) {
-    if (kDebugMode) print('App link error: $e');
+    final appLinks = AppLinks();
+    _initialDeepLink = await appLinks.getInitialLink().timeout(
+      const Duration(milliseconds: 800),
+      onTimeout: () => null,
+    );
+  } catch (_) {
+    _initialDeepLink = null;
   }
 }
 
 void _initDeepLinks() {
   if (kIsWeb) return;
+  _appLinksSubscription?.cancel();
   final appLinks = AppLinks();
-  appLinks.uriLinkStream.listen(
-    (Uri? uri) {
-      if (kDebugMode) print('Deep link: $uri');
-      _handleDeepLink(uri);
-
-      // Handle browser deep links
-      if (uri != null && uri.scheme.startsWith('http')) {
-        _handleBrowserDeepLink(uri);
-      }
-    },
-    onError: (err) {
-      if (kDebugMode) print('Deep link error: $err');
-    },
+  _appLinksSubscription = appLinks.uriLinkStream.listen(
+    (Uri uri) => _handleDeepLink(uri),
+    onError: (_) {},
   );
 }
 
@@ -229,19 +150,30 @@ void _handleBrowserDeepLink(Uri uri) {
 void _handleDeepLink(Uri? uri) {
   if (uri == null) return;
 
-  if (uri.scheme.startsWith('http')) {
-    _handleBrowserDeepLink(uri);
+  if (uri.scheme == 'arina' && uri.host == 'cave') {
+    _handleCustomScheme(uri);
     return;
   }
 
-  if (uri.scheme == 'arina' && uri.host == 'cave') {
-    _handleCustomScheme(uri);
-  } else if (uri.scheme == 'https' && uri.host == 'maarav1.github.io') {
-    _handleGitHubPagesLink(uri);
-  } else if (uri.scheme == 'https' &&
-      uri.host == 'maarav1.github.io' &&
-      uri.fragment.isNotEmpty) {
-    _handleHashParameters(uri);
+  if ((uri.scheme == 'https' || uri.scheme == 'http') &&
+      uri.host == 'maarav1.github.io') {
+    if (uri.fragment.isNotEmpty) {
+      _handleHashParameters(uri);
+    } else if (uri.queryParameters.containsKey('post')) {
+      final postId = uri.queryParameters['post'] ?? '';
+      if (postId.isNotEmpty) {
+        deepLinkController.add({'type': 'post', 'id': postId});
+        return;
+      }
+      _handleGitHubPagesLink(uri);
+    } else {
+      _handleGitHubPagesLink(uri);
+    }
+    return;
+  }
+
+  if (uri.scheme == 'http' || uri.scheme == 'https') {
+    _handleBrowserDeepLink(uri);
   }
 }
 
@@ -282,25 +214,40 @@ void _handleCustomScheme(Uri uri) {
 void _handleGitHubPagesLink(Uri uri) {
   final pathSegments = uri.pathSegments;
   if (pathSegments.length >= 3) {
+    // e.g. /denis-marav/post/<id>
     final type = pathSegments[1];
     final id = pathSegments[2];
-
-    switch (type) {
-      case 'post':
-        deepLinkController.add({'type': 'post', 'id': id});
-        break;
-      case 'profile':
-        deepLinkController.add({'type': 'profile', 'id': id});
-        break;
-      case 'user':
-        deepLinkController.add({'type': 'user', 'id': id});
-        break;
-      case 'browser':
-        deepLinkController.add({'type': 'browser', 'url': id, 'id': 'browser'});
-        break;
-    }
-  } else if (pathSegments.length == 1) {
+    _emitLinkType(type, id);
+  } else if (pathSegments.length == 2) {
+    // e.g. /post/<id> or /profile/<id>
+    final type = pathSegments[0];
+    final id = pathSegments[1];
+    _emitLinkType(type, id);
+  } else {
     deepLinkController.add({'type': 'home', 'id': 'home'});
+  }
+}
+
+void _emitLinkType(String type, String id) {
+  if (id.isEmpty) {
+    deepLinkController.add({'type': 'home', 'id': 'home'});
+    return;
+  }
+  switch (type) {
+    case 'post':
+      deepLinkController.add({'type': 'post', 'id': id});
+      break;
+    case 'profile':
+      deepLinkController.add({'type': 'profile', 'id': id});
+      break;
+    case 'user':
+      deepLinkController.add({'type': 'user', 'id': id});
+      break;
+    case 'browser':
+      deepLinkController.add({'type': 'browser', 'url': id, 'id': 'browser'});
+      break;
+    default:
+      deepLinkController.add({'type': 'home', 'id': 'home'});
   }
 }
 
@@ -309,16 +256,24 @@ void _handleHashParameters(Uri uri) {
 
   if (fragment.contains('post=')) {
     final postId = fragment.split('post=')[1].split('&')[0];
-    deepLinkController.add({'type': 'post', 'id': postId});
+    if (postId.isNotEmpty) {
+      deepLinkController.add({'type': 'post', 'id': postId});
+    }
   } else if (fragment.contains('profile=')) {
     final profileId = fragment.split('profile=')[1].split('&')[0];
-    deepLinkController.add({'type': 'profile', 'id': profileId});
+    if (profileId.isNotEmpty) {
+      deepLinkController.add({'type': 'profile', 'id': profileId});
+    }
   } else if (fragment.contains('user=')) {
     final userId = fragment.split('user=')[1].split('&')[0];
-    deepLinkController.add({'type': 'user', 'id': userId});
+    if (userId.isNotEmpty) {
+      deepLinkController.add({'type': 'user', 'id': userId});
+    }
   } else if (fragment.contains('browser=')) {
     final url = fragment.split('browser=')[1].split('&')[0];
-    deepLinkController.add({'type': 'browser', 'url': url, 'id': 'browser'});
+    if (url.isNotEmpty) {
+      deepLinkController.add({'type': 'browser', 'url': url, 'id': 'browser'});
+    }
   } else {
     deepLinkController.add({'type': 'home', 'id': 'home'});
   }
@@ -343,15 +298,15 @@ class _MyAppState extends State<MyApp> {
 
     _deepLinkSubscription = deepLinkController.stream.listen(
       _navigateFromDeepLink,
-      onError: (error) {
-        if (kDebugMode) print('Deep link stream error: $error');
-      },
+      onError: (_) {},
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_initialLinkHandled && _initialDeepLink != null) {
-        _handleDeepLink(_initialDeepLink);
         _initialLinkHandled = true;
+        Future.delayed(const Duration(milliseconds: 150), () {
+          if (mounted) _handleDeepLink(_initialDeepLink);
+        });
       }
     });
   }
@@ -359,6 +314,7 @@ class _MyAppState extends State<MyApp> {
   @override
   void dispose() {
     _deepLinkSubscription?.cancel();
+    _appLinksSubscription?.cancel();
     if (!kIsWeb) {
       AdService.instance.stopIntervalTimer();
       AdService.instance.dispose();
@@ -367,13 +323,21 @@ class _MyAppState extends State<MyApp> {
   }
 
   void _navigateFromDeepLink(Map<String, String> deepLinkData) {
-    final context = AppRouter.navigatorKey.currentContext;
-    if (context != null && context.mounted) {
-      final type = deepLinkData['type'];
-      final id = deepLinkData['id'];
-      final url = deepLinkData['url'];
+    final type = deepLinkData['type'];
+    final id = deepLinkData['id'] ?? '';
+    final url = deepLinkData['url'];
+    if (type == null || type.isEmpty) return;
 
-      _performNavigation(type!, id!, url, context);
+    final ctx = AppRouter.navigatorKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      _performNavigation(type, id, url, ctx);
+    } else {
+      Future.delayed(const Duration(milliseconds: 250), () {
+        final retryCtx = AppRouter.navigatorKey.currentContext;
+        if (retryCtx != null && retryCtx.mounted) {
+          _performNavigation(type, id, url, retryCtx);
+        }
+      });
     }
   }
 
@@ -388,13 +352,13 @@ class _MyAppState extends State<MyApp> {
     try {
       switch (type) {
         case 'post':
-          GoRouter.of(context).push('/post/$id');
+          if (id.isNotEmpty) GoRouter.of(context).push('/post/$id');
           break;
         case 'profile':
-          GoRouter.of(context).push('/profile/$id');
+          if (id.isNotEmpty) GoRouter.of(context).push('/profile/$id');
           break;
         case 'user':
-          GoRouter.of(context).push('/user/$id');
+          if (id.isNotEmpty) GoRouter.of(context).push('/user/$id');
           break;
         case 'browser':
           if (url != null && url.isNotEmpty) {
@@ -409,9 +373,7 @@ class _MyAppState extends State<MyApp> {
           GoRouter.of(context).go('/');
           break;
       }
-    } catch (e) {
-      if (kDebugMode) print('Navigation error: $e');
-    }
+    } catch (_) {}
   }
 
   @override
@@ -421,11 +383,9 @@ class _MyAppState extends State<MyApp> {
       debugShowCheckedModeBanner: false,
       routerConfig: AppRouter.router,
       theme: ThemeData(
-        primarySwatch: Colors.blue,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
         useMaterial3: true,
         visualDensity: VisualDensity.adaptivePlatformDensity,
-
-        // 👇 This is the new block to make selections light blue
         textSelectionTheme: const TextSelectionThemeData(
           cursorColor: Colors.lightBlue,
           selectionColor: Colors.lightBlueAccent,

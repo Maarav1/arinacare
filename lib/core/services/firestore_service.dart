@@ -11,10 +11,11 @@ class FirestoreService {
     DocumentSnapshot? startAfter,
   }) async {
     try {
-      Query query = _firestore
+      final safeLimit = limit.clamp(1, 100);
+      Query<Map<String, dynamic>> query = _firestore
           .collection(AppConstants.postsCollection)
           .orderBy('timestamp', descending: true)
-          .limit(limit);
+          .limit(safeLimit);
 
       if (startAfter != null) {
         query = query.startAfterDocument(startAfter);
@@ -29,18 +30,24 @@ class FirestoreService {
 
   static Future<void> createPost(PostModel post) async {
     try {
-      await _firestore
-          .collection(AppConstants.postsCollection)
-          .doc(post.id)
-          .set(post.toFirestore());
+      final collection = _firestore.collection(AppConstants.postsCollection);
+      final docRef =
+          post.id.trim().isNotEmpty ? collection.doc(post.id) : collection.doc();
+      await docRef.set(post.toFirestore());
     } catch (e) {
       throw Exception('Failed to create post: $e');
     }
   }
 
   static Future<void> deletePost(String postId) async {
+    if (postId.trim().isEmpty) {
+      throw Exception('Invalid post ID');
+    }
     try {
-      await _firestore.collection(AppConstants.postsCollection).doc(postId).delete();
+      await _firestore
+          .collection(AppConstants.postsCollection)
+          .doc(postId)
+          .delete();
     } catch (e) {
       throw Exception('Failed to delete post: $e');
     }
@@ -50,18 +57,27 @@ class FirestoreService {
     required String postId,
     required String userId,
   }) async {
+    if (postId.trim().isEmpty || userId.trim().isEmpty) {
+      throw Exception('Invalid post or user ID');
+    }
+
     try {
       await _firestore.runTransaction((transaction) async {
-        final postRef = _firestore.collection(AppConstants.postsCollection).doc(postId);
+        final postRef =
+            _firestore.collection(AppConstants.postsCollection).doc(postId);
         final postDoc = await transaction.get(postRef);
 
         if (!postDoc.exists) {
           throw Exception('Post not found');
         }
 
-        final data = postDoc.data()!;
-        final likedBy = List<String>.from(data['likedBy'] ?? []);
-        int likes = data['likes'] ?? 0;
+        final data = postDoc.data() ?? <String, dynamic>{};
+        final rawLikedBy = data['likedBy'];
+        final likedBy = rawLikedBy is List
+            ? rawLikedBy.map((e) => e.toString()).toList()
+            : <String>[];
+
+        int likes = (data['likes'] as num?)?.toInt() ?? 0;
 
         if (likedBy.contains(userId)) {
           likedBy.remove(userId);
@@ -84,10 +100,14 @@ class FirestoreService {
 
   // Users
   static Future<Map<String, dynamic>> getUserData(String userId) async {
+    if (userId.trim().isEmpty) return {};
     try {
-      final doc = await _firestore.collection(AppConstants.usersCollection).doc(userId).get();
+      final doc = await _firestore
+          .collection(AppConstants.usersCollection)
+          .doc(userId)
+          .get();
       if (doc.exists) {
-        return doc.data()!;
+        return doc.data() ?? {};
       }
       return {};
     } catch (e) {
@@ -98,22 +118,34 @@ class FirestoreService {
   // Comments
   static Future<void> addComment({
     required String postId,
-    required CommentModel comment, // Make sure CommentModel is imported
+    required CommentModel comment,
   }) async {
+    if (postId.trim().isEmpty) {
+      throw Exception('Invalid post ID');
+    }
+
     try {
-      final postRef = _firestore.collection(AppConstants.postsCollection).doc(postId);
-      
+      final postRef =
+          _firestore.collection(AppConstants.postsCollection).doc(postId);
+
       await _firestore.runTransaction((transaction) async {
         final postDoc = await transaction.get(postRef);
         if (!postDoc.exists) throw Exception('Post not found');
 
-        final data = postDoc.data()!;
-        final comments = List<Map<String, dynamic>>.from(data['comments'] ?? []);
+        final data = postDoc.data() ?? <String, dynamic>{};
+        final rawComments = data['comments'];
+        final comments = rawComments is List
+            ? rawComments
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : <Map<String, dynamic>>[];
+
         comments.add(comment.toMap());
 
         transaction.update(postRef, {
           'comments': comments,
-          'commentsCount': FieldValue.increment(1),
+          'commentsCount': comments.length,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       });
