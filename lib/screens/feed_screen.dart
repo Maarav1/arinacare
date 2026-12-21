@@ -113,11 +113,7 @@ class LinkableText extends StatelessWidget {
     if (uri == null) return;
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('Could not launch ${link.url}: $e');
-      }
-    }
+    } catch (_) {}
   }
 
   @override
@@ -461,7 +457,7 @@ class NewsFeedScreenState extends State<NewsFeedScreen> {
   @override
   Widget build(BuildContext context) {
     final scaffold = Scaffold(
-      backgroundColor: const Color(0xFF0F1117),
+      backgroundColor: const Color(0xFFF0F2F5),
       appBar: AppBar(
         title: const Text(
           'Arina Feed',
@@ -487,7 +483,7 @@ class NewsFeedScreenState extends State<NewsFeedScreen> {
       ),
       body: SafeArea(
         child: ResponsiveWrapper(
-          maxWidth: 900,
+          maxWidth: 600,
           child: Column(
             children: [
               Expanded(child: _buildBody()),
@@ -884,28 +880,34 @@ class _PostCardState extends State<PostCard> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: GestureDetector(
                   onTap: () => _openFullImage(context, imageUrl),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: CachedNetworkImage(
-                      imageUrl: imageUrl,
-                      fit: BoxFit.cover,
-                      width: double.infinity,
-                      height: kIsWeb ? 400 : 320,
-                      placeholder: (context, url) => Container(
-                        height: kIsWeb ? 400 : 320,
-                        color: Colors.grey.shade200,
-                        child: const Center(child: CircularProgressIndicator()),
-                      ),
-                      errorWidget: (context, url, error) => Container(
-                        height: 220,
-                        color: Colors.grey.shade200,
-                        child: const Center(
-                          child: Icon(
-                            Icons.broken_image,
-                            size: 48,
-                            color: Colors.grey,
-                          ),
-                        ),
+                  child: Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxHeight: 440),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF3F4F6),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: CachedNetworkImage(
+                        imageUrl: imageUrl,
+                        fit: BoxFit.contain,
+                        placeholder:
+                            (context, url) => const SizedBox(
+                              height: 240,
+                              child: Center(child: CircularProgressIndicator()),
+                            ),
+                        errorWidget:
+                            (context, url, error) => const SizedBox(
+                              height: 200,
+                              child: Center(
+                                child: Icon(
+                                  Icons.broken_image,
+                                  size: 48,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ),
                       ),
                     ),
                   ),
@@ -1074,47 +1076,96 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     }
   }
 
-  Future<String?> _uploadImage() async {
-    if (_pickedImage == null || _imageBytes == null) return '';
-
+  Future<Map<String, dynamic>> _getCloudinarySignature() async {
     try {
       final callable = FirebaseFunctions.instance.httpsCallable(
         'generateCloudinarySignature',
       );
-      final results = await callable();
+      final result = await callable().timeout(const Duration(seconds: 25));
+      return Map<String, dynamic>.from(result.data as Map);
+    } catch (_) {
+      const functionsUrl =
+          'https://us-central1-lifematters-c466d.cloudfunctions.net/generateCloudinarySignature';
+      final response = await http
+          .post(
+            Uri.parse(functionsUrl),
+            headers: {'Content-Type': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 25));
 
-      final signature = results.data['signature'];
-      final timestamp = results.data['timestamp'].toString();
-      final apiKey = results.data['api_key'];
-      final cloudName = results.data['cloud_name'];
-      final folder = results.data['folder'];
+      if (response.statusCode != 200) {
+        throw Exception('Signature server error (${response.statusCode})');
+      }
+      final decoded = json.decode(response.body) as Map<String, dynamic>;
+      if (decoded['success'] == false) {
+        throw Exception(decoded['error'] ?? 'Signature denied');
+      }
+      return decoded;
+    }
+  }
+
+  Future<String?> _uploadImage() async {
+    if (_pickedImage == null || _imageBytes == null) return '';
+
+    try {
+      if (_imageBytes!.lengthInBytes > 5 * 1024 * 1024) {
+        _showError('Image must be less than 5MB.');
+        return null;
+      }
+
+      final sigData = await _getCloudinarySignature();
+      final signature = sigData['signature']?.toString() ?? '';
+      final timestamp = sigData['timestamp']?.toString() ?? '';
+      final apiKey = sigData['api_key']?.toString() ?? '';
+      final cloudName = sigData['cloud_name']?.toString() ?? '';
+      final folder = sigData['folder']?.toString() ?? '';
+
+      if (signature.isEmpty ||
+          timestamp.isEmpty ||
+          apiKey.isEmpty ||
+          cloudName.isEmpty) {
+        throw Exception('Incomplete upload signature from server');
+      }
 
       final uploadUrl =
           'https://api.cloudinary.com/v1_1/$cloudName/image/upload';
 
-      final request = http.MultipartRequest('POST', Uri.parse(uploadUrl))
-        ..fields['api_key'] = apiKey.toString()
-        ..fields['timestamp'] = timestamp
-        ..fields['signature'] = signature.toString()
-        ..fields['folder'] = folder.toString()
-        ..files.add(
-          http.MultipartFile.fromBytes(
-            'file',
-            _imageBytes!,
-            filename: _pickedImage!.name,
-          ),
-        );
+      final fileName =
+          _pickedImage!.name.isNotEmpty ? _pickedImage!.name : 'post.jpg';
 
-      final response = await request.send();
+      final request =
+          http.MultipartRequest('POST', Uri.parse(uploadUrl))
+            ..fields['api_key'] = apiKey
+            ..fields['timestamp'] = timestamp
+            ..fields['signature'] = signature
+            ..files.add(
+              http.MultipartFile.fromBytes(
+                'file',
+                _imageBytes!,
+                filename: fileName,
+              ),
+            );
+
+      if (folder.isNotEmpty && folder != 'null') {
+        request.fields['folder'] = folder;
+      }
+
+      final response = await request.send().timeout(
+        const Duration(seconds: 30),
+      );
       final responseData = await response.stream.bytesToString();
-      final jsonResponse = json.decode(responseData);
+      final jsonResponse = json.decode(responseData) as Map<String, dynamic>;
 
       if (response.statusCode == 200 && jsonResponse['secure_url'] != null) {
         return jsonResponse['secure_url'] as String;
       }
-      throw Exception('Upload failed');
+
+      final cloudError =
+          jsonResponse['error']?['message']?.toString() ??
+          'HTTP ${response.statusCode}';
+      throw Exception(cloudError);
     } catch (e) {
-      _showError(NewsConstants.errorImageUpload);
+      _showError('Failed to upload image: $e');
       return null;
     }
   }
@@ -2607,7 +2658,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       ),
       body: SafeArea(
         child: ResponsiveWrapper(
-          maxWidth: 900,
+          maxWidth: 600,
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
             child: Column(
