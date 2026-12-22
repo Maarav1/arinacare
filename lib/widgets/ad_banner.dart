@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -12,40 +14,52 @@ class AdBanner extends StatefulWidget {
 class _AdBannerState extends State<AdBanner> {
   BannerAd? _bannerAd;
   bool _isAdLoaded = false;
+  Timer? _retryTimer;
+
+  bool get _isMobilePlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   @override
   void initState() {
     super.initState();
-    _loadBannerAd();
+    if (_isMobilePlatform) {
+      _loadBannerAd();
+    }
   }
 
   void _loadBannerAd() {
+    if (!_isMobilePlatform || !mounted) return;
+
+    _bannerAd?.dispose();
+    _bannerAd = null;
+    _isAdLoaded = false;
+
     final ad = BannerAd(
-      adUnitId:
-          'ca-app-pub-1472609237394607/8084106825', // Your banner ad unit ID
+      adUnitId: 'ca-app-pub-1472609237394607/8084106825',
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
         onAdLoaded: (loadedAd) {
-          if (kDebugMode) print('✅ Banner ad loaded');
-          if (mounted) {
-            setState(() {
-              _bannerAd = loadedAd as BannerAd;
-              _isAdLoaded = true;
-            });
+          if (!mounted) {
+            loadedAd.dispose();
+            return;
           }
+          setState(() {
+            _bannerAd = loadedAd as BannerAd;
+            _isAdLoaded = true;
+          });
         },
-        onAdFailedToLoad: (loadedAd, error) {
-          if (kDebugMode) print('❌ Banner ad failed to load: $error');
-          loadedAd.dispose();
-          if (mounted) {
-            setState(() {
-              _bannerAd = null;
-              _isAdLoaded = false;
-            });
-          }
-          // Optional: Retry after delay
-          Future.delayed(const Duration(seconds: 30), () {
+        onAdFailedToLoad: (failedAd, error) {
+          failedAd.dispose();
+          if (!mounted) return;
+          setState(() {
+            _bannerAd = null;
+            _isAdLoaded = false;
+          });
+          _retryTimer?.cancel();
+          _retryTimer = Timer(const Duration(seconds: 30), () {
             if (mounted && _bannerAd == null) {
               _loadBannerAd();
             }
@@ -54,30 +68,29 @@ class _AdBannerState extends State<AdBanner> {
       ),
     );
 
+    _bannerAd = ad;
     ad.load();
-
-    setState(() {
-      _bannerAd = ad;
-    });
   }
 
   @override
   void dispose() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _bannerAd?.dispose();
+    _bannerAd = null;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // Returns NOTHING until ad is loaded - NO wasted space!
-    if (_bannerAd == null || !_isAdLoaded) {
-      return const SizedBox.shrink(); // Takes 0 space
+    if (!_isMobilePlatform || _bannerAd == null || !_isAdLoaded) {
+      return const SizedBox.shrink();
     }
 
-    return Container(
-      height: 50,
-      alignment: Alignment.center,
-      child: AdWidget(ad: _bannerAd!),
+    return SizedBox(
+      width: _bannerAd!.size.width.toDouble(),
+      height: _bannerAd!.size.height.toDouble(),
+      child: AdWidget(key: ObjectKey(_bannerAd!), ad: _bannerAd!),
     );
   }
 }

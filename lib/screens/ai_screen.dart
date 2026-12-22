@@ -1,22 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
+
+import 'package:arina_cave/hive_models.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
-// flutter_adsense is web-only; guard it so mobile builds don't break.
+
+// flutter_adsense is web-only; guard it so mobile builds 
 // ignore: avoid_web_libraries_in_flutter
 import 'adsense_stub.dart' if (dart.library.js_interop) 'adsense_real.dart';
-import 'package:http/http.dart' as http;
-import 'package:hive_flutter/hive_flutter.dart';
-import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:arina_cave/hive_models.dart';
 
 class AIScreen extends StatefulWidget {
   const AIScreen({super.key});
@@ -50,7 +52,8 @@ class _AIScreenState extends State<AIScreen>
   bool _isSendingMessage = false;
 
   bool _enableThinking = false;
-  bool _enableReporting = false; // Toggle for report button
+  bool _enableReporting = false;
+  bool _enableDeleteMessages = false;
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _interestsController = TextEditingController();
   final ValueNotifier<bool> _hasTextOrImages = ValueNotifier<bool>(false);
@@ -59,11 +62,8 @@ class _AIScreenState extends State<AIScreen>
   final ValueNotifier<int> _profileVersion = ValueNotifier<int>(0);
 
   String _currentTopic = '';
-
-  // Input box expansion state (single line by default).
   bool _inputExpanded = false;
 
-  // Header rotation (instant, every 5 minutes).
   Timer? _headerRotateTimer;
   int _headerRotation = 0;
   static const int _headerChipCount = 10;
@@ -71,6 +71,9 @@ class _AIScreenState extends State<AIScreen>
   bool _forceNewConversation = false;
   String? _activeConversationId;
   bool _isSavingConversation = false;
+  bool _needsResave = false;
+  int _historyLoadToken = 0;
+  int _activeRequestId = 0;
 
   String _currentStreamText = '';
   StreamSubscription<String>? _streamSubscription;
@@ -90,7 +93,6 @@ class _AIScreenState extends State<AIScreen>
 
   String _selectedModel = 'gemini-2.5-flash-lite';
   final List<GeminiModel> _availableModels = [
-    // ── Search-Enabled Free Tier Models ────────────────────
     GeminiModel(
       id: 'gemini-2.5-flash-lite',
       name: 'Gemini 2.5 Flash-Lite',
@@ -109,8 +111,6 @@ class _AIScreenState extends State<AIScreen>
       isRecommended: false,
       provider: 'gemini',
     ),
-
-    // ── Groq (Search via browser_search in proxy) ──────────
     GeminiModel(
       id: 'openai/gpt-oss-120b',
       name: 'GPT OSS 120B (Groq)',
@@ -129,8 +129,6 @@ class _AIScreenState extends State<AIScreen>
       isRecommended: false,
       provider: 'groq',
     ),
-
-    // ── Newer Gemini Free Tier (Search stripped on Free Tier)
     GeminiModel(
       id: 'gemini-3.5-flash-lite',
       name: 'Gemini 3.5 Flash-Lite',
@@ -237,11 +235,7 @@ class _AIScreenState extends State<AIScreen>
   int _maxContextMessages = 30;
   final bool _enableSmartContext = true;
 
-  // Restored ON by default for 2.5 Flash-Lite, Robotics ER 2, and Groq.
   bool _alwaysSearchForAccuracy = true;
-
-  // Kept OFF by default on Free Tier so 3.x & 4.x models don't hit 429
-  // grounding blocks while 2.5, Robotics, and Groq keep full live search.
   bool _paidTierSearchForNewModels = false;
 
   final Stopwatch _thinkingStopwatch = Stopwatch();
@@ -270,16 +264,11 @@ class _AIScreenState extends State<AIScreen>
   bool get wantKeepAlive => true;
 
   bool _modelSupportsSearchOnCurrentTier(String modelId, String provider) {
-    if (provider == 'groq') {
-      // aiProxy maps google_search -> browser_search for Groq models.
-      return true;
-    }
-   
+    if (provider == 'groq') return true;
     if (modelId == 'gemini-2.5-flash-lite' ||
         modelId == 'gemini-robotics-er-2-preview') {
       return true;
     }
-    // Gemini 3.x and Gemini 4.x require Paid Tier for Google Search grounding.
     return _paidTierSearchForNewModels;
   }
 
@@ -292,6 +281,10 @@ class _AIScreenState extends State<AIScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _scrollController = ScrollController();
+    _scrollController.addListener(_onScroll);
+    _messageController.addListener(_updateSendButtonState);
+
     _initializeHive();
     _initializeApiKey();
     _initializeWebView();
@@ -303,10 +296,6 @@ class _AIScreenState extends State<AIScreen>
       _loadInterstitialAd();
       _startInterstitialTimer();
     }
-
-    _scrollController = ScrollController();
-    _scrollController.addListener(_onScroll);
-    _messageController.addListener(_updateSendButtonState);
 
     _headerRotateTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       if (!mounted) return;
@@ -422,6 +411,7 @@ class _AIScreenState extends State<AIScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cleanupResourcesSync();
     super.dispose();
   }
@@ -465,7 +455,9 @@ class _AIScreenState extends State<AIScreen>
       _userProfileBox = await Hive.openBox<UserProfileHive>('user_profile');
 
       await _loadUserProfile();
-
+      await _loadChatHistoryForModel(_selectedModel, allowDuringInit: true);
+    } catch (_) {
+    } finally {
       if (mounted) {
         setState(() {
           _isHiveLoading = false;
@@ -473,26 +465,12 @@ class _AIScreenState extends State<AIScreen>
       } else {
         _isHiveLoading = false;
       }
-
-      await _loadChatHistoryForModel(_selectedModel);
-    } catch (e) {
-      if (kDebugMode) {
-        print('❌ Error initializing Hive: $e');
-      }
-      if (mounted) {
-        setState(() {
-          _isHiveLoading = false;
-        });
-      }
     }
   }
 
   void _initializeApiKey() {
     _geminiApiKey = 'proxy';
     _geminiInitialized = true;
-    if (kDebugMode) {
-      print('✅ Gemini API using proxy (secure)');
-    }
   }
 
   void _loadBannerAd() {
@@ -574,16 +552,19 @@ class _AIScreenState extends State<AIScreen>
         _showInterstitialAd();
       }
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_isInterstitialAdLoaded && _interstitialAd != null) {
-        _showInterstitialAd();
-      }
-    });
   }
 
   void _showInterstitialAd() {
-    if (_interstitialAd != null && _isInterstitialAdLoaded) {
-      _interstitialAd!.show();
+    final ad = _interstitialAd;
+    if (ad != null && _isInterstitialAdLoaded) {
+      _interstitialAd = null;
+      _isInterstitialAdLoaded = false;
+      try {
+        ad.show();
+      } catch (_) {
+        ad.dispose();
+        _loadInterstitialAd();
+      }
       _interstitialTimer?.cancel();
       _startInterstitialTimer();
     }
@@ -618,13 +599,11 @@ class _AIScreenState extends State<AIScreen>
           });
         }
       }
-    } catch (e) {
-      if (kDebugMode) print('Image picker error: $e');
-    }
+    } catch (_) {}
   }
 
   Future<void> _removeImage(int index) async {
-    if (mounted) {
+    if (mounted && index >= 0 && index < _selectedImages.length) {
       setState(() {
         _selectedImages.removeAt(index);
         _updateSendButtonState();
@@ -696,7 +675,38 @@ class _AIScreenState extends State<AIScreen>
     return '${text.substring(0, 80)}...';
   }
 
+  Future<void> _deleteEmptyActiveConversation() async {
+    final convId = _activeConversationId;
+    if (convId == null ||
+        !Hive.isBoxOpen('chat_messages') ||
+        !Hive.isBoxOpen('conversations')) {
+      return;
+    }
+    try {
+      final msgKeys =
+          _chatBox.values
+              .where((m) => m.conversationId == convId)
+              .map((m) => m.key)
+              .toList();
+      if (msgKeys.isNotEmpty) {
+        await _chatBox.deleteAll(msgKeys);
+      }
+      final convKeys =
+          _conversationBox.values
+              .where((c) => c.id == convId)
+              .map((c) => c.key)
+              .toList();
+      if (convKeys.isNotEmpty) {
+        await _conversationBox.deleteAll(convKeys);
+      }
+    } catch (_) {}
+  }
+
   Future<bool> _deleteConversation(String conversationId) async {
+    if (!Hive.isBoxOpen('chat_messages') || !Hive.isBoxOpen('conversations')) {
+      return false;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder:
@@ -724,20 +734,24 @@ class _AIScreenState extends State<AIScreen>
     if (confirmed != true) return false;
 
     try {
-      final messagesToDelete =
+      final msgKeys =
           _chatBox.values
               .where((msg) => msg.conversationId == conversationId)
+              .map((msg) => msg.key)
               .toList();
-      for (final msg in messagesToDelete) {
-        await msg.delete();
+      if (msgKeys.isNotEmpty) {
+        await _chatBox.deleteAll(msgKeys);
       }
-      final conversationsToDelete =
+
+      final convKeys =
           _conversationBox.values
               .where((conv) => conv.id == conversationId)
+              .map((conv) => conv.key)
               .toList();
-      for (final conv in conversationsToDelete) {
-        await conv.delete();
+      if (convKeys.isNotEmpty) {
+        await _conversationBox.deleteAll(convKeys);
       }
+
       if (_activeConversationId == conversationId && mounted) {
         setState(() {
           _messages.clear();
@@ -750,6 +764,7 @@ class _AIScreenState extends State<AIScreen>
           _isThinkingPhase = false;
           _currentTopic = '';
           _currentVisibleTurn = 1;
+          _lastIncompleteResponse = '';
         });
       }
       if (mounted) {
@@ -762,8 +777,7 @@ class _AIScreenState extends State<AIScreen>
         );
       }
       return true;
-    } catch (e) {
-      if (kDebugMode) print('❌ Error deleting conversation: $e');
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -777,13 +791,54 @@ class _AIScreenState extends State<AIScreen>
     }
   }
 
-  Future<void> _loadChatHistoryForModel(String modelId) async {
+  List<ChatMessage> _deduplicateHiveMessages(List<ChatMessageHive> raw) {
+    final sorted = List<ChatMessageHive>.from(raw)
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+    final result = <ChatMessage>[];
+    for (final msg in sorted) {
+      final isDuplicateOfPrev =
+          result.isNotEmpty &&
+          result.last.isUser == msg.isUser &&
+          result.last.isError == msg.isError &&
+          result.last.text == msg.text &&
+          (result.last.timestamp.difference(msg.timestamp).inSeconds).abs() <=
+              2;
+
+      if (isDuplicateOfPrev) continue;
+
+      result.add(
+        ChatMessage(
+          text: msg.text,
+          isUser: msg.isUser,
+          timestamp: msg.timestamp,
+          isLoading: false,
+          isError: msg.isError,
+          thinkingProcess: msg.thinkingProcess,
+          thinkingTime:
+              msg.thinkingTimeMs != null
+                  ? Duration(milliseconds: msg.thinkingTimeMs!)
+                  : null,
+          images: msg.imageBytes,
+          isIncomplete: msg.isIncomplete ?? false,
+        ),
+      );
+    }
+    return result;
+  }
+
+  Future<void> _loadChatHistoryForModel(
+    String modelId, {
+    bool allowDuringInit = false,
+  }) async {
     if (!_enableHistory) return;
-    if (_isHiveLoading ||
+    if ((!allowDuringInit && _isHiveLoading) ||
         !Hive.isBoxOpen('conversations') ||
         !Hive.isBoxOpen('chat_messages')) {
       return;
     }
+
+    final int loadToken = ++_historyLoadToken;
 
     try {
       final conversations =
@@ -795,56 +850,50 @@ class _AIScreenState extends State<AIScreen>
                   b.lastMessageTimestamp.compareTo(a.lastMessageTimestamp),
             );
 
+      if (loadToken != _historyLoadToken || modelId != _selectedModel) return;
+
       if (conversations.isNotEmpty) {
         final latestConversation = conversations.first;
-        final messages =
+        final rawMessages =
             _chatBox.values
                 .where((msg) => msg.conversationId == latestConversation.id)
-                .toList()
-              ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+                .toList();
+        final deduped = _deduplicateHiveMessages(rawMessages);
+        final hadDuplicates = deduped.length != rawMessages.length;
 
-        if (mounted) {
-          setState(() {
-            _messages.clear();
-            _messageKeys.clear();
-            _activeErrorIndex = null;
-            for (final msg in messages) {
-              _messages.add(
-                ChatMessage(
-                  text: msg.text,
-                  isUser: msg.isUser,
-                  timestamp: msg.timestamp,
-                  isLoading: false,
-                  isError: msg.isError,
-                  thinkingProcess: msg.thinkingProcess,
-                  thinkingTime:
-                      msg.thinkingTimeMs != null
-                          ? Duration(milliseconds: msg.thinkingTimeMs!)
-                          : null,
-                  images: msg.imageBytes,
-                  isIncomplete: msg.isIncomplete ?? false,
-                ),
-              );
-              _messageKeys.add(GlobalKey());
-            }
-            _activeConversationId = latestConversation.id;
-            _currentTopic = latestConversation.title ?? '';
-            _currentVisibleTurn = 1;
-          });
-
-          final lastAiMsg = _messages.lastWhere(
-            (m) => !m.isUser && m.isIncomplete && !m.isError,
-            orElse:
-                () => ChatMessage(
-                  text: '',
-                  isUser: false,
-                  timestamp: DateTime.now(),
-                ),
-          );
-          if (lastAiMsg.text.isNotEmpty) {
-            _lastIncompleteResponse = lastAiMsg.text;
-          }
+        if (!mounted ||
+            loadToken != _historyLoadToken ||
+            modelId != _selectedModel) {
+          return;
         }
+
+        setState(() {
+          _messages.clear();
+          _messageKeys.clear();
+          _activeErrorIndex = null;
+          for (final msg in deduped) {
+            _messages.add(msg);
+            _messageKeys.add(GlobalKey());
+          }
+          _activeConversationId = latestConversation.id;
+          _currentTopic = latestConversation.title ?? '';
+          _currentVisibleTurn = 1;
+        });
+
+        if (hadDuplicates) {
+          await _saveConversation();
+        }
+
+        final lastAiMsg = _messages.lastWhere(
+          (m) => !m.isUser && m.isIncomplete && !m.isError,
+          orElse:
+              () => ChatMessage(
+                text: '',
+                isUser: false,
+                timestamp: DateTime.now(),
+              ),
+        );
+        _lastIncompleteResponse = lastAiMsg.text;
       } else {
         if (mounted) {
           setState(() {
@@ -852,14 +901,11 @@ class _AIScreenState extends State<AIScreen>
             _activeConversationId = null;
             _currentTopic = '';
             _currentVisibleTurn = 1;
+            _lastIncompleteResponse = '';
           });
         }
       }
-    } catch (e) {
-      if (kDebugMode) {
-        print('❌ Error loading chat history for model $modelId: $e');
-      }
-    }
+    } catch (_) {}
   }
 
   bool _isTimeSensitiveQuery(String query) {
@@ -1052,6 +1098,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           _messages
               .where(
                 (msg) =>
+                    !msg.isError &&
                     !msg.text.contains('I understand') &&
                     !msg.text.contains('Understood'),
               )
@@ -1280,10 +1327,15 @@ At the very start of your reply, output a topic tag on its own line in this exac
         '?model=$_selectedModel&streaming=true&provider=$provider';
     final headers = {'Content-Type': 'application/json'};
 
-    final bool wantSearchTool = _willUseSearchForModel(_selectedModel, provider);
-  const int maxOutTokens = 65536;
+    final bool wantSearchTool = _willUseSearchForModel(
+      _selectedModel,
+      provider,
+    );
+    const int maxOutTokens = 65536;
     final String? fastThinkingLevel =
-        provider == 'gemini' ? _fastThinkingLevelForModel(_selectedModel) : null;
+        provider == 'gemini'
+            ? _fastThinkingLevelForModel(_selectedModel)
+            : null;
 
     final client = http.Client();
 
@@ -1434,7 +1486,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
             }
           } catch (e) {
             if (e is _ApiException) rethrow;
-            if (kDebugMode) print('⚠️ JSON parsing error: $e');
           }
         }
       }
@@ -1446,13 +1497,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
       if (!streamMode) yield fullBufferedText;
     }
 
-    if (kDebugMode) {
-      print(
-        '🔗 Sending request, model=$_selectedModel, provider=$provider, searchTool=$wantSearchTool',
-      );
-      print('📝 Prompt: $prompt');
-    }
-
     bool yieldedAnyChunk = false;
     try {
       await for (final chunk in runAttempt(wantSearchTool)) {
@@ -1460,8 +1504,6 @@ At the very start of your reply, output a topic tag on its own line in this exac
         yield chunk;
       }
     } on _ApiException catch (e) {
-      // Fallback without search tool ONLY for this request if search grounding
-      // was rejected (never disable _alwaysSearchForAccuracy globally).
       final lower = '${e.cleanMessage} ${e.rawBody}'.toLowerCase();
       final isSearchError =
           e.statusCode == 400 ||
@@ -1512,6 +1554,75 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _activeErrorIndex = _messages.length - 1;
       }
     });
+  }
+
+  Future<void> _deleteMessageAt(int index) async {
+    if (_isStreaming || _isSendingMessage) return;
+    if (index < 0 || index >= _messages.length) return;
+
+    final deletedMsg = _messages[index];
+    final deletedKey =
+        index < _messageKeys.length ? _messageKeys[index] : GlobalKey();
+
+    setState(() {
+      _messages.removeAt(index);
+      if (index < _messageKeys.length) {
+        _messageKeys.removeAt(index);
+      }
+
+      if (_activeErrorIndex != null) {
+        if (_activeErrorIndex == index) {
+          _activeErrorIndex = null;
+        } else if (_activeErrorIndex! > index) {
+          _activeErrorIndex = _activeErrorIndex! - 1;
+        }
+      }
+
+      final lastIncomplete = _messages.lastWhere(
+        (m) => !m.isUser && m.isIncomplete && !m.isError,
+        orElse:
+            () =>
+                ChatMessage(text: '', isUser: false, timestamp: DateTime.now()),
+      );
+      _lastIncompleteResponse = lastIncomplete.text;
+
+      final totalTurns = _messages.where((m) => m.isUser).length;
+      if (_currentVisibleTurn > totalTurns) {
+        _currentVisibleTurn = totalTurns > 0 ? totalTurns : 1;
+      }
+    });
+
+    if (_messages.isEmpty) {
+      await _deleteEmptyActiveConversation();
+    } else {
+      await _saveConversation();
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Message deleted'),
+        backgroundColor: Colors.grey.shade900,
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: 'UNDO',
+          textColor: Colors.orange,
+          onPressed: () async {
+            if (!mounted) return;
+            final insertAt = index.clamp(0, _messages.length);
+            setState(() {
+              _messages.insert(insertAt, deletedMsg);
+              _messageKeys.insert(insertAt, deletedKey);
+              if (deletedMsg.isError) {
+                _activeErrorIndex = insertAt;
+              }
+            });
+            await _saveConversation();
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _retryFailedRequest() async {
@@ -1597,6 +1708,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
       }
     }
 
+    final int requestId = ++_activeRequestId;
+
     setState(() {
       _isContinuingResponse = true;
       _isSendingMessage = true;
@@ -1619,7 +1732,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         "Continue the response below from exactly where it stopped. Do not repeat, paraphrase, or restart the existing text. Begin with the next new sentence and finish the response naturally.\n\nExisting incomplete response:\n$incompleteSnapshot",
         images: carryImages,
         onActivity: (label) {
-          if (!mounted) return;
+          if (!mounted || requestId != _activeRequestId) return;
           setState(() {
             _hasWebSearchGrounding = !label.contains('without Search');
             _currentActivityLabel = label;
@@ -1627,7 +1740,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         },
       ).listen(
         (chunk) {
-          if (!mounted) return;
+          if (!mounted || requestId != _activeRequestId) return;
           setState(() {
             accumulatedResponse += chunk;
             _currentStreamText = _stripTopicTag(accumulatedResponse);
@@ -1637,7 +1750,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         cancelOnError: true,
         onError: (error) {
           streamFailed = true;
-          if (!mounted) return;
+          if (!mounted || requestId != _activeRequestId) return;
           final reason = _formatFriendlyApiError(error);
           _showErrorBubble(reason);
           setState(() {
@@ -1645,7 +1758,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           });
         },
         onDone: () async {
-          if (!mounted || streamFailed) return;
+          if (!mounted || streamFailed || requestId != _activeRequestId) return;
           String continuation = accumulatedResponse;
           final overlapLen = _findOverlapLength(
             incompleteSnapshot,
@@ -1685,7 +1798,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         },
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _activeRequestId) return;
       _showErrorBubble(_formatFriendlyApiError(e));
       setState(() {
         _resetContinueState();
@@ -1897,7 +2010,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
         !Hive.isBoxOpen('chat_messages')) {
       return;
     }
-    if (_isSavingConversation) return;
+    if (_isSavingConversation) {
+      _needsResave = true;
+      return;
+    }
     _isSavingConversation = true;
     try {
       final currentConversation = await _resolveCurrentConversation();
@@ -1909,47 +2025,45 @@ At the very start of your reply, output a topic tag on its own line in this exac
       await currentConversation.save();
 
       final finalConversationId = currentConversation.id;
-      final oldMessages =
+      final snapshotMessages = List<ChatMessage>.from(_messages);
+
+      final oldKeys =
           _chatBox.values
               .where((msg) => msg.conversationId == finalConversationId)
+              .map((msg) => msg.key)
               .toList();
-      final newlyAddedKeys = <dynamic>[];
 
-      try {
-        for (final message in _messages) {
-          final chatMsg = ChatMessageHive(
-            text: message.text,
-            isUser: message.isUser,
-            timestamp: message.timestamp,
-            isError: message.isError,
-            modelUsed: _selectedModel,
-            conversationId: finalConversationId,
-            thinkingProcess: message.thinkingProcess,
-            thinkingTimeMs: message.thinkingTime?.inMilliseconds,
-            imageBytes: message.images,
-            isIncomplete: message.isIncomplete,
-          );
-          final key = await _chatBox.add(chatMsg);
-          newlyAddedKeys.add(key);
-        }
-      } catch (_) {
-        for (final key in newlyAddedKeys) {
-          if (_chatBox.containsKey(key)) {
-            await _chatBox.delete(key);
-          }
-        }
-        rethrow;
-      }
+      final newEntries =
+          snapshotMessages
+              .map(
+                (message) => ChatMessageHive(
+                  text: message.text,
+                  isUser: message.isUser,
+                  timestamp: message.timestamp,
+                  isError: message.isError,
+                  modelUsed: _selectedModel,
+                  conversationId: finalConversationId,
+                  thinkingProcess: message.thinkingProcess,
+                  thinkingTimeMs: message.thinkingTime?.inMilliseconds,
+                  imageBytes: message.images,
+                  isIncomplete: message.isIncomplete,
+                ),
+              )
+              .toList();
 
-      for (final msg in oldMessages) {
-        await msg.delete();
+      if (oldKeys.isNotEmpty) {
+        await _chatBox.deleteAll(oldKeys);
       }
-    } catch (e) {
-      if (kDebugMode) {
-        print('❌ Error saving conversation: $e');
+      if (newEntries.isNotEmpty) {
+        await _chatBox.addAll(newEntries);
       }
+    } catch (_) {
     } finally {
       _isSavingConversation = false;
+      if (_needsResave) {
+        _needsResave = false;
+        await _saveConversation();
+      }
     }
   }
 
@@ -1990,14 +2104,17 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   Future<void> _loadSpecificConversation(String conversationId) async {
+    if (!Hive.isBoxOpen('chat_messages') || !Hive.isBoxOpen('conversations')) {
+      return;
+    }
     await _cancelCurrentStream();
     await _saveConversation();
     try {
-      final messages =
+      final rawMessages =
           _chatBox.values
               .where((msg) => msg.conversationId == conversationId)
-              .toList()
-            ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+              .toList();
+      final deduped = _deduplicateHiveMessages(rawMessages);
       if (!mounted) return;
 
       final conv = _conversationBox.values.firstWhere(
@@ -2011,23 +2128,8 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _activeErrorIndex = null;
         _isStreaming = false;
         _currentStreamText = '';
-        for (final msg in messages) {
-          _messages.add(
-            ChatMessage(
-              text: msg.text,
-              isUser: msg.isUser,
-              timestamp: msg.timestamp,
-              isLoading: false,
-              isError: msg.isError,
-              thinkingProcess: msg.thinkingProcess,
-              thinkingTime:
-                  msg.thinkingTimeMs != null
-                      ? Duration(milliseconds: msg.thinkingTimeMs!)
-                      : null,
-              images: msg.imageBytes,
-              isIncomplete: msg.isIncomplete ?? false,
-            ),
-          );
+        for (final msg in deduped) {
+          _messages.add(msg);
           _messageKeys.add(GlobalKey());
         }
         _forceNewConversation = false;
@@ -2037,6 +2139,10 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _currentTopic = conv.title ?? '';
         _currentVisibleTurn = 1;
       });
+
+      if (deduped.length != rawMessages.length) {
+        await _saveConversation();
+      }
 
       final lastAiMsg = _messages.lastWhere(
         (m) => !m.isUser && m.isIncomplete && !m.isError,
@@ -2051,9 +2157,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           _scrollController.jumpTo(0);
         }
       });
-    } catch (e) {
-      if (kDebugMode) print('❌ Error loading specific conversation: $e');
-    }
+    } catch (_) {}
   }
 
   Future<void> _sendGeminiMessage() async {
@@ -2083,8 +2187,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       if (images.isNotEmpty) {
         compressedImages = await _compressImages(images);
       }
-    } catch (e) {
-      if (kDebugMode) print('❌ Image preparation failed: $e');
+    } catch (_) {
       if (mounted) {
         setState(() {
           _isSendingMessage = false;
@@ -2119,6 +2222,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
     }
 
     await _cancelCurrentStream();
+    final int requestId = ++_activeRequestId;
 
     final modelObj = _availableModels.firstWhere(
       (m) => m.id == _selectedModel,
@@ -2180,7 +2284,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         prompt,
         images: images,
         onActivity: (label) {
-          if (!mounted) return;
+          if (!mounted || requestId != _activeRequestId) return;
           setState(() {
             _hasWebSearchGrounding = !label.contains('without Search');
             _currentActivityLabel = label;
@@ -2189,7 +2293,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       ).listen(
         (chunk) {
           try {
-            if (!mounted) return;
+            if (!mounted || requestId != _activeRequestId) return;
             setState(() {
               accumulatedResponse += chunk;
               _partialResponseOnError = accumulatedResponse;
@@ -2245,14 +2349,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
               }
             });
             _scheduleAutoScroll();
-          } catch (e) {
-            if (kDebugMode) print('⚠️ Stream chunk error: $e');
-          }
+          } catch (_) {}
         },
         cancelOnError: true,
         onError: (error) async {
           streamFailed = true;
-          if (!mounted) return;
+          if (!mounted || requestId != _activeRequestId) return;
           if (_isRetryCancelled) {
             setState(() {
               _resetMessageState();
@@ -2268,7 +2370,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
           });
         },
         onDone: () async {
-          if (!mounted || streamFailed) return;
+          if (!mounted || streamFailed || requestId != _activeRequestId) return;
 
           if (accumulatedResponse.trim().isEmpty &&
               _currentStreamText.trim().isEmpty) {
@@ -2304,8 +2406,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
             final rawTopic = topicMatch.group(1)?.trim() ?? '';
             if (rawTopic.isNotEmpty) {
               final words = rawTopic.split(RegExp(r'\s+'));
-              final capped = words.take(3).join(' ');
-              _currentTopic = capped;
+              _currentTopic = words.take(3).join(' ');
             }
             finalOutput = finalOutput.replaceFirst(topicRegex, '').trimLeft();
           } else if (_currentTopic.isEmpty) {
@@ -2374,7 +2475,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         },
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _activeRequestId) return;
       final partialText = _partialResponseOnError;
       final hasPartial = _hasPartialResponse && partialText.isNotEmpty;
       setState(() {
@@ -2415,8 +2516,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         } else {
           compressed.add(image);
         }
-      } catch (e) {
-        if (kDebugMode) print('⚠️ Image compression error: $e');
+      } catch (_) {
         compressed.add(image);
       } finally {
         decodedImage?.dispose();
@@ -2455,9 +2555,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
       if (position.isScrollingNotifier.value) return;
       try {
         _scrollController.jumpTo(position.maxScrollExtent);
-      } catch (e) {
-        if (kDebugMode) print('⚠️ Auto-scroll skipped: $e');
-      }
+      } catch (_) {}
     });
   }
 
@@ -2514,6 +2612,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   Future<void> _loadUserProfile() async {
+    if (!Hive.isBoxOpen('user_profile')) return;
     try {
       final profiles = _userProfileBox.values.toList();
       if (profiles.isNotEmpty) {
@@ -2521,12 +2620,11 @@ At the very start of your reply, output a topic tag on its own line in this exac
         _nameController.text = profile.name;
         _interestsController.text = profile.interests;
       }
-    } catch (e) {
-      if (kDebugMode) print('❌ Error loading user profile: $e');
-    }
+    } catch (_) {}
   }
 
   Future<void> _saveUserProfile() async {
+    if (!Hive.isBoxOpen('user_profile')) return;
     try {
       await _userProfileBox.clear();
       final profile =
@@ -2548,8 +2646,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         );
         Navigator.of(context).pop();
       }
-    } catch (e) {
-      if (kDebugMode) print('❌ Error saving user profile: $e');
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -2563,6 +2660,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
   }
 
   Future<void> _cancelCurrentStream() async {
+    _activeRequestId++;
     await _streamSubscription?.cancel();
     _streamSubscription = null;
     _thinkingStopwatch.reset();
@@ -2675,112 +2773,117 @@ At the very start of your reply, output a topic tag on its own line in this exac
         ),
         title: const Text('Chat History'),
       ),
-      body: FutureBuilder<List<ConversationHive>>(
-        future: _loadUniqueConversations(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(color: Colors.orange),
-            );
-          }
-          final conversations = snapshot.data ?? const <ConversationHive>[];
-          if (conversations.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.history, color: Colors.grey.shade700, size: 56),
-                  const SizedBox(height: 12),
-                  Text(
-                    'No saved chats for this model yet',
-                    style: TextStyle(color: Colors.grey.shade500, fontSize: 14),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: conversations.length,
-            itemBuilder: (context, index) {
-              final conversation = conversations[index];
-              final preview = _getConversationPreview(conversation.id);
-              final title =
-                  conversation.title?.isNotEmpty == true
-                      ? conversation.title!
-                      : preview;
-
-              return Card(
-                color: Colors.grey.shade900,
-                margin: const EdgeInsets.symmetric(vertical: 4),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 6,
-                  ),
-                  leading: const CircleAvatar(
-                    backgroundColor: Colors.blueGrey,
-                    radius: 17,
-                    child: Icon(
-                      Icons.chat_bubble_outline,
-                      color: Colors.white,
-                      size: 16,
-                    ),
-                  ),
-                  title: Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '${conversation.messageCount} messages • ${DateFormat('MMM d, HH:mm').format(conversation.lastMessageTimestamp)}',
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 11,
+      body: SafeArea(
+        child: FutureBuilder<List<ConversationHive>>(
+          future: _loadUniqueConversations(),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(
+                child: CircularProgressIndicator(color: Colors.orange),
+              );
+            }
+            final conversations = snapshot.data ?? const <ConversationHive>[];
+            if (conversations.isEmpty) {
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.history, color: Colors.grey.shade700, size: 56),
+                    const SizedBox(height: 12),
+                    Text(
+                      'No saved chats for this model yet',
+                      style: TextStyle(
+                        color: Colors.grey.shade500,
+                        fontSize: 14,
                       ),
                     ),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.redAccent,
-                          size: 18,
-                        ),
-                        onPressed: () async {
-                          final deleted = await _deleteConversation(
-                            conversation.id,
-                          );
-                          if (deleted) {
-                            onRefresh();
-                          }
-                        },
-                      ),
-                      const Icon(
-                        Icons.arrow_forward_ios,
-                        color: Colors.white38,
-                        size: 14,
-                      ),
-                    ],
-                  ),
-                  onTap: () async {
-                    Navigator.of(context).pop();
-                    await _loadSpecificConversation(conversation.id);
-                  },
+                  ],
                 ),
               );
-            },
-          );
-        },
+            }
+
+            return ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              itemCount: conversations.length,
+              itemBuilder: (context, index) {
+                final conversation = conversations[index];
+                final preview = _getConversationPreview(conversation.id);
+                final title =
+                    conversation.title?.isNotEmpty == true
+                        ? conversation.title!
+                        : preview;
+
+                return Card(
+                  color: Colors.grey.shade900,
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    leading: const CircleAvatar(
+                      backgroundColor: Colors.blueGrey,
+                      radius: 17,
+                      child: Icon(
+                        Icons.chat_bubble_outline,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                    title: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '${conversation.messageCount} messages • ${DateFormat('MMM d, HH:mm').format(conversation.lastMessageTimestamp)}',
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.redAccent,
+                            size: 18,
+                          ),
+                          onPressed: () async {
+                            final deleted = await _deleteConversation(
+                              conversation.id,
+                            );
+                            if (deleted) {
+                              onRefresh();
+                            }
+                          },
+                        ),
+                        const Icon(
+                          Icons.arrow_forward_ios,
+                          color: Colors.white38,
+                          size: 14,
+                        ),
+                      ],
+                    ),
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await _loadSpecificConversation(conversation.id);
+                    },
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -2816,278 +2919,301 @@ At the very start of your reply, output a topic tag on its own line in this exac
       builder:
           (context) => StatefulBuilder(
             builder: (context, sheetSetState) {
-              return Container(
-                padding: const EdgeInsets.all(20),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '⚙️ Settings',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
+              return SafeArea(
+                child: Container(
+                  padding: const EdgeInsets.all(20),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '⚙️ Settings',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 20),
+                        const SizedBox(height: 20),
 
-                      _buildSettingsSection(
-                        title: '🎯 Model & Thinking',
-                        children: [
-                          ListTile(
-                            title: const Text(
-                              'Model',
-                              style: TextStyle(color: Colors.white),
+                        _buildSettingsSection(
+                          title: '🎯 Model & Thinking',
+                          children: [
+                            ListTile(
+                              title: const Text(
+                                'Model',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: Text(
+                                _availableModels
+                                    .firstWhere(
+                                      (m) => m.id == _selectedModel,
+                                      orElse: () => _availableModels.first,
+                                    )
+                                    .name,
+                                style: const TextStyle(color: Colors.orange),
+                              ),
+                              trailing: const Icon(
+                                Icons.arrow_forward_ios,
+                                color: Colors.white54,
+                                size: 16,
+                              ),
+                              onTap: () => Navigator.pop(context),
                             ),
-                            subtitle: Text(
-                              _availableModels
-                                  .firstWhere(
-                                    (m) => m.id == _selectedModel,
-                                    orElse: () => _availableModels.first,
-                                  )
-                                  .name,
-                              style: const TextStyle(color: Colors.orange),
+                            SwitchListTile(
+                              title: const Text(
+                                '🧠 Thinking Mode',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: const Text(
+                                'Show step-by-step reasoning',
+                                style: TextStyle(color: Colors.white54),
+                              ),
+                              value: _enableThinking,
+                              activeTrackColor: Colors.orange,
+                              onChanged: (value) {
+                                sheetSetState(() => _enableThinking = value);
+                                if (mounted) {
+                                  setState(() => _enableThinking = value);
+                                }
+                              },
                             ),
-                            trailing: const Icon(
-                              Icons.arrow_forward_ios,
-                              color: Colors.white54,
-                              size: 16,
-                            ),
-                            onTap: () => Navigator.pop(context),
-                          ),
-                          SwitchListTile(
-                            title: const Text(
-                              '🧠 Thinking Mode',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                            subtitle: const Text(
-                              'Show step-by-step reasoning',
-                              style: TextStyle(color: Colors.white54),
-                            ),
-                            value: _enableThinking,
-                            activeColor: Colors.orange,
-                            onChanged: (value) {
-                              sheetSetState(() => _enableThinking = value);
-                              if (mounted) {
-                                setState(() => _enableThinking = value);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
 
-                      _buildSettingsSection(
-                        title: '🌡️ Temperature Presets',
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
+                        _buildSettingsSection(
+                          title: '🌡️ Temperature Presets',
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Text(
+                                        '🎯 Precise',
+                                        style: TextStyle(
+                                          color: Colors.white54,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      Text(
+                                        _temperature.toStringAsFixed(1),
+                                        style: const TextStyle(
+                                          color: Colors.orange,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      const Text(
+                                        ' 🎨 Creative',
+                                        style: TextStyle(
+                                          color: Colors.white54,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  Slider(
+                                    value: _temperature,
+                                    min: 0.0,
+                                    max: 1.0,
+                                    divisions: 10,
+                                    activeColor: Colors.orange,
+                                    inactiveColor: Colors.grey.shade700,
+                                    onChanged: (value) {
+                                      sheetSetState(() => _temperature = value);
+                                      if (mounted) {
+                                        setState(() => _temperature = value);
+                                      }
+                                    },
+                                  ),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceEvenly,
+                                    children: [
+                                      _buildPresetChip(
+                                        'Precise',
+                                        0.1,
+                                        sheetSetState,
+                                      ),
+                                      _buildPresetChip(
+                                        'Balanced',
+                                        0.5,
+                                        sheetSetState,
+                                      ),
+                                      _buildPresetChip(
+                                        'Creative',
+                                        0.8,
+                                        sheetSetState,
+                                      ),
+                                      _buildPresetChip(
+                                        'Wild',
+                                        1.0,
+                                        sheetSetState,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                            child: Column(
-                              children: [
-                                Row(
-                                  children: [
-                                    const Text(
-                                      '🎯 Precise',
-                                      style: TextStyle(
-                                        color: Colors.white54,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      _temperature.toStringAsFixed(1),
-                                      style: const TextStyle(
-                                        color: Colors.orange,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                    const Text(
-                                      ' 🎨 Creative',
-                                      style: TextStyle(
-                                        color: Colors.white54,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Slider(
-                                  value: _temperature,
-                                  min: 0.0,
-                                  max: 1.0,
-                                  divisions: 10,
-                                  activeColor: Colors.orange,
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+
+                        _buildSettingsSection(
+                          title: '🌐 Accuracy & Search',
+                          children: [
+                            SwitchListTile(
+                              title: const Text(
+                                'Always Search for Accuracy',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: const Text(
+                                'Live search on Gemini 2.5 Flash-Lite, Robotics ER 2 & Groq.',
+                                style: TextStyle(color: Colors.white54),
+                              ),
+                              value: _alwaysSearchForAccuracy,
+                              activeTrackColor: Colors.green,
+                              onChanged: (value) {
+                                sheetSetState(
+                                  () => _alwaysSearchForAccuracy = value,
+                                );
+                                if (mounted) {
+                                  setState(
+                                    () => _alwaysSearchForAccuracy = value,
+                                  );
+                                }
+                              },
+                            ),
+                            SwitchListTile(
+                              title: const Text(
+                                'Search on Gemini 3 & 4 (Paid Tier)',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: const Text(
+                                'Keep OFF on Free Tier so 3.x & 4 models work without 429.',
+                                style: TextStyle(color: Colors.white54),
+                              ),
+                              value: _paidTierSearchForNewModels,
+                              activeTrackColor: Colors.orange,
+                              onChanged: (value) {
+                                sheetSetState(
+                                  () => _paidTierSearchForNewModels = value,
+                                );
+                                if (mounted) {
+                                  setState(
+                                    () => _paidTierSearchForNewModels = value,
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+
+                        _buildSettingsSection(
+                          title: 'Context Settings',
+                          children: [
+                            ListTile(
+                              title: const Text(
+                                'Context Window Size',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: Text(
+                                '$_maxContextMessages messages sent to the AI',
+                                style: const TextStyle(color: Colors.white54),
+                              ),
+                              trailing: SizedBox(
+                                width: 150,
+                                child: Slider(
+                                  value: _maxContextMessages.toDouble(),
+                                  min: 5,
+                                  max: 100,
+                                  divisions: 19,
+                                  activeColor: Colors.green,
                                   inactiveColor: Colors.grey.shade700,
                                   onChanged: (value) {
-                                    sheetSetState(() => _temperature = value);
+                                    sheetSetState(
+                                      () => _maxContextMessages = value.toInt(),
+                                    );
                                     if (mounted) {
-                                      setState(() => _temperature = value);
+                                      setState(
+                                        () =>
+                                            _maxContextMessages = value.toInt(),
+                                      );
                                     }
                                   },
                                 ),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceEvenly,
-                                  children: [
-                                    _buildPresetChip(
-                                      'Precise',
-                                      0.1,
-                                      sheetSetState,
-                                    ),
-                                    _buildPresetChip(
-                                      'Balanced',
-                                      0.5,
-                                      sheetSetState,
-                                    ),
-                                    _buildPresetChip(
-                                      'Creative',
-                                      0.8,
-                                      sheetSetState,
-                                    ),
-                                    _buildPresetChip(
-                                      'Wild',
-                                      1.0,
-                                      sheetSetState,
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-
-                      _buildSettingsSection(
-                        title: '🌐 Accuracy & Search',
-                        children: [
-                          SwitchListTile(
-                            title: const Text(
-                              'Always Search for Accuracy',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                            subtitle: const Text(
-                              'Live search on Gemini 2.5 Flash-Lite, Robotics ER 2 & Groq.',
-                              style: TextStyle(color: Colors.white54),
-                            ),
-                            value: _alwaysSearchForAccuracy,
-                            activeColor: Colors.green,
-                            onChanged: (value) {
-                              sheetSetState(
-                                () => _alwaysSearchForAccuracy = value,
-                              );
-                              if (mounted) {
-                                setState(
-                                  () => _alwaysSearchForAccuracy = value,
-                                );
-                              }
-                            },
-                          ),
-                          SwitchListTile(
-                            title: const Text(
-                              'Search on Gemini 3 & 4 (Paid Tier)',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                            subtitle: const Text(
-                              'Keep OFF on Free Tier so 3.x & 4 models work without 429.',
-                              style: TextStyle(color: Colors.white54),
-                            ),
-                            value: _paidTierSearchForNewModels,
-                            activeColor: Colors.orange,
-                            onChanged: (value) {
-                              sheetSetState(
-                                () => _paidTierSearchForNewModels = value,
-                              );
-                              if (mounted) {
-                                setState(
-                                  () => _paidTierSearchForNewModels = value,
-                                );
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-
-                      _buildSettingsSection(
-                        title: 'Context Settings',
-                        children: [
-                          ListTile(
-                            title: const Text(
-                              'Context Window Size',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                            subtitle: Text(
-                              '$_maxContextMessages messages sent to the AI',
-                              style: const TextStyle(color: Colors.white54),
-                            ),
-                            trailing: SizedBox(
-                              width: 150,
-                              child: Slider(
-                                value: _maxContextMessages.toDouble(),
-                                min: 5,
-                                max: 100,
-                                divisions: 19,
-                                activeColor: Colors.green,
-                                inactiveColor: Colors.grey.shade700,
-                                onChanged: (value) {
-                                  sheetSetState(
-                                    () => _maxContextMessages = value.toInt(),
-                                  );
-                                  if (mounted) {
-                                    setState(
-                                      () => _maxContextMessages = value.toInt(),
-                                    );
-                                  }
-                                },
                               ),
                             ),
-                          ),
-                          SwitchListTile(
-                            title: const Text(
-                              '🚩 Show Report Button',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                            subtitle: const Text(
-                              'Allow reporting AI responses',
-                              style: TextStyle(color: Colors.white54),
-                            ),
-                            value: _enableReporting,
-                            activeColor: Colors.green,
-                            onChanged: (value) {
-                              sheetSetState(() => _enableReporting = value);
-                              if (mounted) {
-                                setState(() => _enableReporting = value);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 20),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton(
-                              onPressed: () => Navigator.pop(context),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.grey.shade900,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              child: const Text(
-                                'Close',
+                            SwitchListTile(
+                              title: const Text(
+                                '🗑️ Show Delete Button',
                                 style: TextStyle(color: Colors.white),
                               ),
+                              subtitle: const Text(
+                                'Allow deleting individual messages or errors',
+                                style: TextStyle(color: Colors.white54),
+                              ),
+                              value: _enableDeleteMessages,
+                              activeTrackColor: Colors.green,
+                              onChanged: (value) {
+                                sheetSetState(
+                                  () => _enableDeleteMessages = value,
+                                );
+                                if (mounted) {
+                                  setState(() => _enableDeleteMessages = value);
+                                }
+                              },
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            SwitchListTile(
+                              title: const Text(
+                                '🚩 Show Report Button',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              subtitle: const Text(
+                                'Allow reporting AI responses',
+                                style: TextStyle(color: Colors.white54),
+                              ),
+                              value: _enableReporting,
+                              activeTrackColor: Colors.green,
+                              onChanged: (value) {
+                                sheetSetState(() => _enableReporting = value);
+                                if (mounted) {
+                                  setState(() => _enableReporting = value);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton(
+                                onPressed: () => Navigator.pop(context),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.grey.shade900,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Close',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               );
@@ -3254,112 +3380,114 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Personalize Your AI Experience',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Help me get to know you better!',
-              style: TextStyle(fontSize: 14, color: Colors.grey),
-            ),
-            const SizedBox(height: 30),
-            const Text(
-              'Your Name',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _nameController,
-              style: const TextStyle(color: Colors.white),
-              decoration: InputDecoration(
-                hintText: 'What should I call you?',
-                hintStyle: const TextStyle(color: Colors.grey),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.grey.shade700),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Colors.orange),
-                ),
-                filled: true,
-                fillColor: Colors.grey.shade900,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Personalize Your AI Experience',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'Your Interests',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
+              const SizedBox(height: 8),
+              const Text(
+                'Help me get to know you better!',
+                style: TextStyle(fontSize: 14, color: Colors.grey),
               ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _interestsController,
-              style: const TextStyle(color: Colors.white),
-              maxLines: null,
-              keyboardType: TextInputType.multiline,
-              decoration: InputDecoration(
-                hintText: 'What topics are you interested in?',
-                hintStyle: const TextStyle(color: Colors.grey, fontSize: 13),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.grey.shade700),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Colors.orange),
-                ),
-                filled: true,
-                fillColor: Colors.grey.shade900,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+              const SizedBox(height: 30),
+              const Text(
+                'Your Name',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-            ),
-            const SizedBox(height: 50),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade900,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.lightGreen.withAlpha(100)),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.info, color: Colors.orange, size: 20),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'This information is stored locally on your device. It is never sent to any external servers.',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _nameController,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  hintText: 'What should I call you?',
+                  hintStyle: const TextStyle(color: Colors.grey),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: Colors.grey.shade700),
                   ),
-                ],
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: Colors.orange),
+                  ),
+                  filled: true,
+                  fillColor: Colors.grey.shade900,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 24),
+              const Text(
+                'Your Interests',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _interestsController,
+                style: const TextStyle(color: Colors.white),
+                maxLines: null,
+                keyboardType: TextInputType.multiline,
+                decoration: InputDecoration(
+                  hintText: 'What topics are you interested in?',
+                  hintStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: Colors.grey.shade700),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: Colors.orange),
+                  ),
+                  filled: true,
+                  fillColor: Colors.grey.shade900,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 50),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade900,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.lightGreen.withAlpha(100)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info, color: Colors.orange, size: 20),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'This information is stored locally on your device. It is never sent to any external servers.',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -3401,21 +3529,16 @@ At the very start of your reply, output a topic tag on its own line in this exac
         },
         onWebResourceError: (WebResourceError error) {
           if (mounted) setState(() => _isLoading = false);
-          if (kDebugMode) print('WebView Error: ${error.description}');
         },
         onNavigationRequest: (NavigationRequest request) {
           return _shouldStayInWebView(request.url)
               ? NavigationDecision.navigate
               : NavigationDecision.prevent;
         },
-        onUrlChange: (UrlChange change) {
-          if (kDebugMode) print('URL changed to: ${change.url}');
-        },
       ),
     );
 
     if (controller.platform is AndroidWebViewController) {
-      AndroidWebViewController.enableDebugging(true);
       (controller.platform as AndroidWebViewController)
           .setMediaPlaybackRequiresUserGesture(false);
     }
@@ -3453,7 +3576,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
 
   void _applyAccuracySettings(String url) {
     if (kIsWeb) return;
-    final jsCode = """
+    const jsCode = """
     (function() {
       function setAccuracySettings() {
         if (!document.body) return;
@@ -3477,9 +3600,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
   """;
     try {
       _controller.runJavaScript(jsCode);
-    } catch (e) {
-      if (kDebugMode) print('Failed to run JavaScript: $e');
-    }
+    } catch (_) {}
   }
 
   void _setUserAgent() async {
@@ -3488,9 +3609,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
     try {
       await _controller.setUserAgent(desktopUserAgent);
-    } catch (e) {
-      if (kDebugMode) print('Failed to set user agent: $e');
-    }
+    } catch (_) {}
   }
 
   Widget _buildPlatformSelection() {
@@ -3508,82 +3627,84 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ),
         ],
       ),
-      body: Column(
-        children: [
-          const Padding(
-            padding: EdgeInsets.all(16.0),
-            child: Text(
-              'Select an AI Platform',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
+      body: SafeArea(
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16.0),
+              child: Text(
+                'Select an AI Platform',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
-          ),
-          Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.all(16),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 16,
-                childAspectRatio: 1.2,
-              ),
-              itemCount: _aiPlatforms.length,
-              itemBuilder: (context, index) {
-                final platform = _aiPlatforms[index];
-                return Card(
-                  color: Colors.grey.shade900,
-                  elevation: 4,
-                  child: InkWell(
-                    onTap: () => _loadUrl(platform.url),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(platform.icon, size: 40, color: platform.color),
-                        const SizedBox(height: 8),
-                        Text(
-                          platform.name,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
+            Expanded(
+              child: GridView.builder(
+                padding: const EdgeInsets.all(16),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 16,
+                  mainAxisSpacing: 16,
+                  childAspectRatio: 1.2,
+                ),
+                itemCount: _aiPlatforms.length,
+                itemBuilder: (context, index) {
+                  final platform = _aiPlatforms[index];
+                  return Card(
+                    color: Colors.grey.shade900,
+                    elevation: 4,
+                    child: InkWell(
+                      onTap: () => _loadUrl(platform.url),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(platform.icon, size: 40, color: platform.color),
+                          const SizedBox(height: 8),
+                          Text(
+                            platform.name,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            textAlign: TextAlign.center,
                           ),
-                          textAlign: TextAlign.center,
-                        ),
-                        if (platform.name == 'Gemini API')
-                          const Padding(
-                            padding: EdgeInsets.only(top: 4.0),
-                            child: Text(
-                              'API Mode',
-                              style: TextStyle(
-                                color: Colors.orange,
-                                fontSize: 10,
+                          if (platform.name == 'Gemini API')
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4.0),
+                              child: Text(
+                                'API Mode',
+                                style: TextStyle(
+                                  color: Colors.orange,
+                                  fontSize: 10,
+                                ),
                               ),
                             ),
-                          ),
-                        if (platform.name == 'Gemini Web')
-                          const Padding(
-                            padding: EdgeInsets.only(top: 4.0),
-                            child: Text(
-                              'Web Version',
-                              style: TextStyle(
-                                color: Colors.blue,
-                                fontSize: 10,
+                          if (platform.name == 'Gemini Web')
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4.0),
+                              child: Text(
+                                'Web Version',
+                                style: TextStyle(
+                                  color: Colors.blue,
+                                  fontSize: 10,
+                                ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-          _buildBannerAd(),
-        ],
+            _buildBannerAd(),
+          ],
+        ),
       ),
     );
   }
@@ -3899,7 +4020,7 @@ At the very start of your reply, output a topic tag on its own line in this exac
         icon: Icons.topic_outlined,
         label: topicLabel,
         color: Colors.amberAccent,
-        onTap: () {},
+        onTap: _showJumpToTurnDialog,
       ),
       _buildHeaderChip(
         icon: _enableThinking ? Icons.psychology : Icons.flash_on,
@@ -3913,13 +4034,13 @@ At the very start of your reply, output a topic tag on its own line in this exac
         icon: Icons.thermostat,
         label: 'T:${_temperature.toStringAsFixed(1)}',
         color: Colors.lightBlue,
-        onTap: () => _showSettings(),
+        onTap: _showSettings,
       ),
       _buildHeaderChip(
         icon: Icons.memory,
         label: 'Ctx:$_maxContextMessages',
         color: Colors.green,
-        onTap: () => _showSettings(),
+        onTap: _showSettings,
       ),
       _buildHeaderChip(
         icon: Icons.add_comment_outlined,
@@ -4165,78 +4286,58 @@ At the very start of your reply, output a topic tag on its own line in this exac
                   );
                 }),
                 const PopupMenuDivider(),
-                PopupMenuItem<String>(
+                const PopupMenuItem<String>(
                   value: 'newchat',
                   child: ListTile(
-                    leading: const Icon(
+                    leading: Icon(
                       Icons.add_comment_outlined,
                       color: Colors.white,
                     ),
-                    title: const Text(
+                    title: Text(
                       'New Chat',
                       style: TextStyle(color: Colors.greenAccent),
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _startNewChat();
-                    },
                   ),
                 ),
-                PopupMenuItem<String>(
+                const PopupMenuItem<String>(
                   value: 'jump',
                   child: ListTile(
-                    leading: const Icon(Icons.search, color: Colors.white),
-                    title: const Text(
+                    leading: Icon(Icons.search, color: Colors.white),
+                    title: Text(
                       'Jump to turn',
                       style: TextStyle(color: Colors.tealAccent),
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _showJumpToTurnDialog();
-                    },
                   ),
                 ),
-                PopupMenuItem<String>(
+                const PopupMenuItem<String>(
                   value: 'history',
                   child: ListTile(
-                    leading: const Icon(Icons.history, color: Colors.white),
-                    title: const Text(
+                    leading: Icon(Icons.history, color: Colors.white),
+                    title: Text(
                       'Chat History',
                       style: TextStyle(color: Colors.blueAccent),
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _openChatHistory();
-                    },
                   ),
                 ),
                 const PopupMenuDivider(),
-                PopupMenuItem<String>(
+                const PopupMenuItem<String>(
                   value: 'settings',
                   child: ListTile(
-                    leading: const Icon(Icons.settings, color: Colors.white),
-                    title: const Text(
+                    leading: Icon(Icons.settings, color: Colors.white),
+                    title: Text(
                       'Settings',
                       style: TextStyle(color: Colors.brown),
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _showSettings();
-                    },
                   ),
                 ),
-                PopupMenuItem<String>(
+                const PopupMenuItem<String>(
                   value: 'profile',
                   child: ListTile(
-                    leading: const Icon(Icons.person, color: Colors.white),
-                    title: const Text(
+                    leading: Icon(Icons.person, color: Colors.white),
+                    title: Text(
                       'Edit Profile',
                       style: TextStyle(color: Colors.green),
                     ),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _showProfileDialog();
-                    },
                   ),
                 ),
               ];
@@ -4261,522 +4362,537 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ),
         ],
       ),
-      body: Row(
-        children: [
-          if (kIsWeb)
-            Container(
-              width: 280,
-              color: Colors.grey.shade900,
-              child: Column(
-                children: [
-                  const SizedBox(height: 24),
-                  Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 12),
-                    height: 250,
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: Colors.blueAccent.withValues(alpha: 0.4),
+      body: SafeArea(
+        child: Row(
+          children: [
+            if (kIsWeb)
+              Container(
+                width: 280,
+                color: Colors.grey.shade900,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 24),
+                    Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
+                      height: 250,
+                      decoration: BoxDecoration(
+                        color: Colors.black,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Colors.blueAccent.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: const AdsenseWidget(
+                          adClient: 'ca-pub-1472609237394607',
+                          adSlot: '1318293971',
+                          adFormat: 'auto',
+                          fullWidthResponsive: true,
+                          width: 280,
+                          height: 250,
+                        ),
                       ),
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: const AdsenseWidget(
-                        adClient: 'ca-pub-1472609237394607',
-                        adSlot: '1318293971',
-                        adFormat: 'auto',
-                        fullWidthResponsive: true,
-                        width: 280,
-                        height: 250,
-                      ),
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Support ArinaCave',
+                      style: TextStyle(color: Colors.white38, fontSize: 12),
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    "Support ArinaCave",
-                    style: TextStyle(color: Colors.white38, fontSize: 12),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          Expanded(
-            child: GestureDetector(
-              onTap: () => FocusScope.of(context).unfocus(),
-              child: Stack(
-                children: [
-                  _webCentered(
-                    Column(
-                      children: [
-                        _buildHeaderStrip(),
-                        Expanded(
-                          child:
-                              _messages.isEmpty && _currentStreamText.isEmpty
-                                  ? Center(
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        const Icon(
-                                          Icons.auto_awesome,
-                                          size: 64,
-                                          color: Colors.orange,
-                                        ),
-                                        const SizedBox(height: 16),
-                                        Text(
-                                          'Welcome to ${currentModel.name}',
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 20,
-                                            fontWeight: FontWeight.bold,
+            Expanded(
+              child: GestureDetector(
+                onTap: () => FocusScope.of(context).unfocus(),
+                child: Stack(
+                  children: [
+                    _webCentered(
+                      Column(
+                        children: [
+                          _buildHeaderStrip(),
+                          Expanded(
+                            child:
+                                _messages.isEmpty &&
+                                        _currentStreamText.isEmpty &&
+                                        !_isStreaming
+                                    ? Center(
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          const Icon(
+                                            Icons.auto_awesome,
+                                            size: 64,
+                                            color: Colors.orange,
                                           ),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          'Smart Context: ${_enableSmartContext ? "ON" : "OFF"} | Window: $_maxContextMessages msgs',
-                                          style: const TextStyle(
-                                            color: Colors.green,
-                                            fontSize: 12,
+                                          const SizedBox(height: 16),
+                                          Text(
+                                            'Welcome to ${currentModel.name}',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.bold,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Live Search: ${liveSearchActive ? "ON" : "OFF (Free Tier)"} | Streaming: ${_enableStreaming ? "Enabled" : "Disabled"}',
-                                          style: TextStyle(
-                                            color:
-                                                liveSearchActive
-                                                    ? Colors.tealAccent
-                                                    : Colors.orangeAccent,
-                                            fontSize: 12,
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            'Smart Context: ${_enableSmartContext ? "ON" : "OFF"} | Window: $_maxContextMessages msgs',
+                                            style: const TextStyle(
+                                              color: Colors.green,
+                                              fontSize: 12,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 16),
-                                        ValueListenableBuilder<int>(
-                                          valueListenable: _profileVersion,
-                                          builder: (context, _, __) {
-                                            if (!Hive.isBoxOpen(
-                                                  'user_profile',
-                                                ) ||
-                                                _userProfileBox
-                                                    .values
-                                                    .isEmpty) {
-                                              return GestureDetector(
-                                                onTap: _showProfileDialog,
-                                                child: Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 16,
-                                                        vertical: 8,
-                                                      ),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.green
-                                                        .withAlpha(30),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          20,
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Live Search: ${liveSearchActive ? "ON" : "OFF (Free Tier)"} | Streaming: ${_enableStreaming ? "Enabled" : "Disabled"}',
+                                            style: TextStyle(
+                                              color:
+                                                  liveSearchActive
+                                                      ? Colors.tealAccent
+                                                      : Colors.orangeAccent,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 16),
+                                          ValueListenableBuilder<int>(
+                                            valueListenable: _profileVersion,
+                                            builder: (context, _, __) {
+                                              if (!Hive.isBoxOpen(
+                                                    'user_profile',
+                                                  ) ||
+                                                  _userProfileBox
+                                                      .values
+                                                      .isEmpty) {
+                                                return GestureDetector(
+                                                  onTap: _showProfileDialog,
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 16,
+                                                          vertical: 8,
                                                         ),
-                                                    border: Border.all(
-                                                      color: Colors.green,
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.green
+                                                          .withAlpha(30),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            20,
+                                                          ),
+                                                      border: Border.all(
+                                                        color: Colors.green,
+                                                      ),
+                                                    ),
+                                                    child: const Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.person_add,
+                                                          color: Colors.green,
+                                                          size: 16,
+                                                        ),
+                                                        SizedBox(width: 8),
+                                                        Text(
+                                                          'Set up your profile',
+                                                          style: TextStyle(
+                                                            color: Colors.green,
+                                                            fontSize: 12,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
-                                                  child: const Row(
+                                                );
+                                              }
+                                              return const SizedBox.shrink();
+                                            },
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                    : ListView.builder(
+                                      controller: _scrollController,
+                                      physics: const BouncingScrollPhysics(),
+                                      padding: const EdgeInsets.only(
+                                        top: 4,
+                                        bottom: 100,
+                                        left: 2,
+                                        right: 2,
+                                      ),
+                                      itemCount:
+                                          _messages.length +
+                                          (_currentStreamText.isNotEmpty ||
+                                                  _isThinkingPhase ||
+                                                  (_isStreaming &&
+                                                      _messages.isNotEmpty)
+                                              ? 1
+                                              : 0),
+                                      itemBuilder: (context, index) {
+                                        if (index < _messages.length) {
+                                          int turnNumber = 0;
+                                          for (int i = 0; i <= index; i++) {
+                                            if (_messages[i].isUser) {
+                                              turnNumber++;
+                                            }
+                                          }
+                                          String? promptForThisMsg;
+                                          if (!_messages[index].isUser) {
+                                            for (
+                                              int k = index - 1;
+                                              k >= 0;
+                                              k--
+                                            ) {
+                                              if (_messages[k].isUser) {
+                                                promptForThisMsg =
+                                                    _messages[k].text;
+                                                break;
+                                              }
+                                            }
+                                          }
+
+                                          final msg = _messages[index];
+                                          return ChatBubbleWithThinking(
+                                            key:
+                                                index < _messageKeys.length
+                                                    ? _messageKeys[index]
+                                                    : null,
+                                            message: msg,
+                                            enableAutoScroll: _enableAutoScroll,
+                                            turnNumber:
+                                                msg.isUser ? turnNumber : 0,
+                                            originalPrompt: promptForThisMsg,
+                                            modelName: currentModel.name,
+                                            showReportButton: _enableReporting,
+                                            showDeleteButton:
+                                                _enableDeleteMessages &&
+                                                !_isStreaming &&
+                                                !_isSendingMessage,
+                                            onDeletePressed:
+                                                () => _deleteMessageAt(index),
+                                            onContinuePressed:
+                                                msg.isIncomplete
+                                                    ? _continueIncompleteResponse
+                                                    : null,
+                                            onRetryPressed: msg.canRetry
+                                              ? _retryFailedRequest
+                                              : null,
+                                            onCancelPressed: _cancelRetry,
+                                          );
+                                        } else {
+                                          return Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (_isStreaming)
+                                                Container(
+                                                  margin:
+                                                      const EdgeInsets.symmetric(
+                                                        vertical: 8,
+                                                        horizontal: 4,
+                                                      ),
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 14,
+                                                        vertical: 12,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.grey.shade900,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          12,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: Colors.purpleAccent
+                                                          .withAlpha(60),
+                                                    ),
+                                                  ),
+                                                  child: Row(
                                                     mainAxisSize:
                                                         MainAxisSize.min,
                                                     children: [
                                                       Icon(
-                                                        Icons.person_add,
-                                                        color: Colors.green,
-                                                        size: 16,
+                                                        _currentActivityLabel
+                                                                .contains('web')
+                                                            ? Icons.language
+                                                            : Icons.psychology,
+                                                        color:
+                                                            Colors.purpleAccent,
+                                                        size: 18,
                                                       ),
-                                                      SizedBox(width: 8),
-                                                      Text(
-                                                        'Set up your profile',
-                                                        style: TextStyle(
-                                                          color: Colors.green,
-                                                          fontSize: 12,
+                                                      const SizedBox(width: 10),
+                                                      Flexible(
+                                                        child: Text(
+                                                          _currentActivityLabel,
+                                                          style: const TextStyle(
+                                                            color:
+                                                                Colors.white70,
+                                                            fontSize: 13,
+                                                          ),
                                                         ),
                                                       ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              );
-                                            }
-                                            return const SizedBox.shrink();
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  )
-                                  : ListView.builder(
-                                    controller: _scrollController,
-                                    physics: const BouncingScrollPhysics(),
-                                    padding: const EdgeInsets.only(
-                                      top: 4,
-                                      bottom: 100,
-                                      left: 2,
-                                      right: 2,
-                                    ),
-                                    itemCount:
-                                        _messages.length +
-                                        (_currentStreamText.isNotEmpty ||
-                                                _isThinkingPhase ||
-                                                (_isStreaming &&
-                                                    _messages.isNotEmpty)
-                                            ? 1
-                                            : 0),
-                                    itemBuilder: (context, index) {
-                                      if (index < _messages.length) {
-                                        int turnNumber = 0;
-                                        for (int i = 0; i <= index; i++) {
-                                          if (_messages[i].isUser) turnNumber++;
-                                        }
-                                        String? promptForThisMsg;
-                                        if (!_messages[index].isUser) {
-                                          for (int k = index - 1; k >= 0; k--) {
-                                            if (_messages[k].isUser) {
-                                              promptForThisMsg =
-                                                  _messages[k].text;
-                                              break;
-                                            }
-                                          }
-                                        }
-
-                                        return ChatBubbleWithThinking(
-                                          key:
-                                              index < _messageKeys.length
-                                                  ? _messageKeys[index]
-                                                  : null,
-                                          message: _messages[index],
-                                          enableAutoScroll: _enableAutoScroll,
-                                          turnNumber:
-                                              _messages[index].isUser
-                                                  ? turnNumber
-                                                  : 0,
-                                          originalPrompt: promptForThisMsg,
-                                          showReportButton: _enableReporting,
-                                          onContinuePressed:
-                                              _messages[index].isIncomplete
-                                                  ? _continueIncompleteResponse
-                                                  : null,
-                                          onRetryPressed:
-                                              _messages[index].canRetry
-                                                  ? _retryFailedRequest
-                                                  : null,
-                                          onCancelPressed: _cancelRetry,
-                                        );
-                                      } else {
-                                        return Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (_isStreaming)
-                                              Container(
-                                                margin:
-                                                    const EdgeInsets.symmetric(
-                                                      vertical: 8,
-                                                      horizontal: 4,
-                                                    ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 14,
-                                                      vertical: 12,
-                                                    ),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.grey.shade900,
-                                                  borderRadius:
-                                                      BorderRadius.circular(12),
-                                                  border: Border.all(
-                                                    color: Colors.purpleAccent
-                                                        .withAlpha(60),
-                                                  ),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    Icon(
-                                                      _currentActivityLabel
-                                                              .contains('web')
-                                                          ? Icons.language
-                                                          : Icons.psychology,
-                                                      color:
-                                                          Colors.purpleAccent,
-                                                      size: 18,
-                                                    ),
-                                                    const SizedBox(width: 10),
-                                                    Flexible(
-                                                      child: Text(
-                                                        _currentActivityLabel,
-                                                        style: const TextStyle(
-                                                          color: Colors.white70,
-                                                          fontSize: 13,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 10),
-                                                    const SizedBox(
-                                                      width: 14,
-                                                      height: 14,
-                                                      child: CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                        valueColor:
-                                                            AlwaysStoppedAnimation<
-                                                              Color
-                                                            >(
-                                                              Colors
-                                                                  .purpleAccent,
-                                                            ),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            if (_currentStreamText.isNotEmpty)
-                                              ChatBubbleWithThinking(
-                                                message: ChatMessage(
-                                                  text: _currentStreamText,
-                                                  isUser: false,
-                                                  timestamp: DateTime.now(),
-                                                  isLoading: _isStreaming,
-                                                ),
-                                                enableAutoScroll:
-                                                    _enableAutoScroll,
-                                                turnNumber: 0,
-                                                onContinuePressed: null,
-                                                onRetryPressed: null,
-                                                onCancelPressed: _cancelRetry,
-                                              ),
-                                          ],
-                                        );
-                                      }
-                                    },
-                                  ),
-                        ),
-                        _buildBannerAd(),
-                        if (_selectedImages.isNotEmpty)
-                          Container(
-                            height: 80,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            color: Colors.grey.shade900,
-                            child: ListView.builder(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: _selectedImages.length,
-                              itemBuilder: (context, index) {
-                                return Stack(
-                                  children: [
-                                    Container(
-                                      width: 70,
-                                      height: 70,
-                                      margin: const EdgeInsets.only(right: 6),
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(6),
-                                        image: DecorationImage(
-                                          image: MemoryImage(
-                                            _selectedImages[index],
-                                          ),
-                                          fit: BoxFit.cover,
-                                        ),
-                                      ),
-                                    ),
-                                    Positioned(
-                                      top: 0,
-                                      right: 0,
-                                      child: GestureDetector(
-                                        onTap: () => _removeImage(index),
-                                        child: Container(
-                                          padding: const EdgeInsets.all(2),
-                                          decoration: const BoxDecoration(
-                                            color: Colors.red,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child: const Icon(
-                                            Icons.close,
-                                            size: 12,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                        Container(
-                          padding: const EdgeInsets.all(7),
-                          color: Colors.grey.shade900,
-                          child: Column(
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  if (_enableImageUpload)
-                                    Padding(
-                                      padding: const EdgeInsets.only(bottom: 6),
-                                      child: IconButton(
-                                        icon: Icon(
-                                          Icons.image,
-                                          color:
-                                              _selectedImages.isNotEmpty
-                                                  ? Colors.orange
-                                                  : Colors.white,
-                                          size: 20,
-                                        ),
-                                        onPressed: () async {
-                                          await _pickImage();
-                                          if (_inputFocusNode?.hasFocus ==
-                                              false) {
-                                            _inputFocusNode?.requestFocus();
-                                          }
-                                        },
-                                      ),
-                                    ),
-                                  Expanded(
-                                    child: Container(
-                                      constraints: BoxConstraints(
-                                        maxHeight: _inputExpanded ? 140 : 76,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.grey.shade800,
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      child: TextField(
-                                        controller: _messageController,
-                                        focusNode: _inputFocusNode,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 14,
-                                        ),
-                                        maxLines: _inputExpanded ? null : 3,
-                                        minLines: 2,
-                                        keyboardType: TextInputType.multiline,
-                                        textInputAction:
-                                            _inputExpanded
-                                                ? TextInputAction.newline
-                                                : TextInputAction.send,
-                                        onSubmitted: (_) async {
-                                          if (!_inputExpanded &&
-                                              !_isSendingMessage &&
-                                              _hasTextOrImages.value) {
-                                            await _sendGeminiMessage();
-                                          }
-                                        },
-                                        decoration: InputDecoration(
-                                          hintText: 'Type your message...',
-                                          hintStyle: const TextStyle(
-                                            color: Colors.white54,
-                                            fontSize: 14,
-                                          ),
-                                          border: InputBorder.none,
-                                          contentPadding:
-                                              const EdgeInsets.symmetric(
-                                                horizontal: 14,
-                                                vertical: 12,
-                                              ),
-                                          suffixIcon:
-                                              _isStreaming
-                                                  ? IconButton(
-                                                    icon: const Icon(
-                                                      Icons.stop,
-                                                      color: Colors.red,
-                                                      size: 18,
-                                                    ),
-                                                    onPressed: () {
-                                                      _stopGenerating();
-                                                    },
-                                                  )
-                                                  : null,
-                                        ),
-                                        onChanged: (value) {},
-                                      ),
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 6),
-                                    child: IconButton(
-                                      icon: Icon(
-                                        _inputExpanded
-                                            ? Icons.expand_more
-                                            : Icons.expand_less,
-                                        color: Colors.white70,
-                                        size: 20,
-                                      ),
-                                      onPressed: () {
-                                        setState(() {
-                                          _inputExpanded = !_inputExpanded;
-                                        });
-                                      },
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  ValueListenableBuilder<bool>(
-                                    valueListenable: _hasTextOrImages,
-                                    builder: (context, hasContent, child) {
-                                      return ValueListenableBuilder<bool>(
-                                        valueListenable: _isSendingNotifier,
-                                        builder: (context, isSending, child) {
-                                          return Container(
-                                            margin: const EdgeInsets.only(
-                                              bottom: 6,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color:
-                                                  isSending || !hasContent
-                                                      ? Colors.grey.shade700
-                                                      : Colors.lightBlue,
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: IconButton(
-                                              icon:
-                                                  isSending
-                                                      ? const SizedBox(
-                                                        width: 18,
-                                                        height: 18,
+                                                      const SizedBox(width: 10),
+                                                      const SizedBox(
+                                                        width: 14,
+                                                        height: 14,
                                                         child: CircularProgressIndicator(
                                                           strokeWidth: 2,
                                                           valueColor:
                                                               AlwaysStoppedAnimation<
                                                                 Color
-                                                              >(Colors.white),
+                                                              >(
+                                                                Colors
+                                                                    .purpleAccent,
+                                                              ),
                                                         ),
-                                                      )
-                                                      : const Icon(
-                                                        Icons.send,
-                                                        color: Colors.white,
-                                                        size: 20,
                                                       ),
-                                              onPressed: () async {
-                                                if (!isSending && hasContent) {
-                                                  if (_isMobile) {
-                                                    HapticFeedback.lightImpact();
-                                                  }
-                                                  await _sendGeminiMessage();
-                                                }
-                                              },
-                                            ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              if (_currentStreamText.isNotEmpty)
+                                                ChatBubbleWithThinking(
+                                                  message: ChatMessage(
+                                                    text: _currentStreamText,
+                                                    isUser: false,
+                                                    timestamp: DateTime.now(),
+                                                    isLoading: _isStreaming,
+                                                  ),
+                                                  enableAutoScroll:
+                                                      _enableAutoScroll,
+                                                  turnNumber: 0,
+                                                  modelName: currentModel.name,
+                                                  onContinuePressed: null,
+                                                  onRetryPressed: null,
+                                                  onCancelPressed: _cancelRetry,
+                                                ),
+                                            ],
                                           );
-                                        },
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ),
-                            ],
+                                        }
+                                      },
+                                    ),
                           ),
-                        ),
-                      ],
+                          _buildBannerAd(),
+                          if (_selectedImages.isNotEmpty)
+                            Container(
+                              height: 80,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              color: Colors.grey.shade900,
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: _selectedImages.length,
+                                itemBuilder: (context, index) {
+                                  return Stack(
+                                    children: [
+                                      Container(
+                                        width: 70,
+                                        height: 70,
+                                        margin: const EdgeInsets.only(right: 6),
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                          image: DecorationImage(
+                                            image: MemoryImage(
+                                              _selectedImages[index],
+                                            ),
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        top: 0,
+                                        right: 0,
+                                        child: GestureDetector(
+                                          onTap: () => _removeImage(index),
+                                          child: Container(
+                                            padding: const EdgeInsets.all(2),
+                                            decoration: const BoxDecoration(
+                                              color: Colors.red,
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: const Icon(
+                                              Icons.close,
+                                              size: 12,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                          Container(
+                            padding: const EdgeInsets.all(7),
+                            color: Colors.grey.shade900,
+                            child: Column(
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    if (_enableImageUpload)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 6,
+                                        ),
+                                        child: IconButton(
+                                          icon: Icon(
+                                            Icons.image,
+                                            color:
+                                                _selectedImages.isNotEmpty
+                                                    ? Colors.orange
+                                                    : Colors.white,
+                                            size: 20,
+                                          ),
+                                          onPressed: () async {
+                                            await _pickImage();
+                                            if (_inputFocusNode?.hasFocus ==
+                                                false) {
+                                              _inputFocusNode?.requestFocus();
+                                            }
+                                          },
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: Container(
+                                        constraints: BoxConstraints(
+                                          maxHeight: _inputExpanded ? 140 : 76,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.grey.shade800,
+                                          borderRadius: BorderRadius.circular(
+                                            20,
+                                          ),
+                                        ),
+                                        child: TextField(
+                                          controller: _messageController,
+                                          focusNode: _inputFocusNode,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                          ),
+                                          maxLines: _inputExpanded ? null : 3,
+                                          minLines: 2,
+                                          keyboardType: TextInputType.multiline,
+                                          textInputAction:
+                                              TextInputAction.newline,
+                                          decoration: InputDecoration(
+                                            hintText: 'Type your message...',
+                                            hintStyle: const TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 14,
+                                            ),
+                                            border: InputBorder.none,
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                                  horizontal: 14,
+                                                  vertical: 12,
+                                                ),
+                                            suffixIcon:
+                                                _isStreaming
+                                                    ? IconButton(
+                                                      icon: const Icon(
+                                                        Icons.stop,
+                                                        color: Colors.red,
+                                                        size: 18,
+                                                      ),
+                                                      onPressed:
+                                                          _stopGenerating,
+                                                    )
+                                                    : null,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: IconButton(
+                                        icon: Icon(
+                                          _inputExpanded
+                                              ? Icons.expand_more
+                                              : Icons.expand_less,
+                                          color: Colors.white70,
+                                          size: 20,
+                                        ),
+                                        onPressed: () {
+                                          setState(() {
+                                            _inputExpanded = !_inputExpanded;
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    ValueListenableBuilder<bool>(
+                                      valueListenable: _hasTextOrImages,
+                                      builder: (context, hasContent, child) {
+                                        return ValueListenableBuilder<bool>(
+                                          valueListenable: _isSendingNotifier,
+                                          builder: (context, isSending, child) {
+                                            return Container(
+                                              margin: const EdgeInsets.only(
+                                                bottom: 6,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    isSending || !hasContent
+                                                        ? Colors.grey.shade700
+                                                        : Colors.lightBlue,
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: IconButton(
+                                                icon:
+                                                    isSending
+                                                        ? const SizedBox(
+                                                          width: 18,
+                                                          height: 18,
+                                                          child: CircularProgressIndicator(
+                                                            strokeWidth: 2,
+                                                            valueColor:
+                                                                AlwaysStoppedAnimation<
+                                                                  Color
+                                                                >(Colors.white),
+                                                          ),
+                                                        )
+                                                        : const Icon(
+                                                          Icons.send,
+                                                          color: Colors.white,
+                                                          size: 20,
+                                                        ),
+                                                onPressed: () async {
+                                                  if (!isSending &&
+                                                      hasContent) {
+                                                    if (_isMobile) {
+                                                      HapticFeedback.lightImpact();
+                                                    }
+                                                    await _sendGeminiMessage();
+                                                  }
+                                                },
+                                              ),
+                                            );
+                                          },
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  _buildScrollToBottomButton(),
-                ],
+                    _buildScrollToBottomButton(),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -4829,11 +4945,13 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(child: WebViewWidget(controller: _controller)),
-          _buildBannerAd(),
-        ],
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(child: WebViewWidget(controller: _controller)),
+            _buildBannerAd(),
+          ],
+        ),
       ),
     );
   }
@@ -4841,10 +4959,12 @@ At the very start of your reply, output a topic tag on its own line in this exac
   @override
   Widget build(BuildContext context) {
     super.build(context);
+
+    Widget screen;
     if (_isHiveLoading) {
-      return Scaffold(
+      screen = const Scaffold(
         backgroundColor: Colors.black,
-        body: const Center(
+        body: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -4865,14 +4985,28 @@ At the very start of your reply, output a topic tag on its own line in this exac
           ),
         ),
       );
-    }
-    if (_showPlatformSelection) {
-      return _buildPlatformSelection();
+    } else if (_showPlatformSelection) {
+      screen = _buildPlatformSelection();
     } else if (_usingGeminiAPI) {
-      return _buildGeminiAPIChat();
+      screen = _buildGeminiAPIChat();
     } else {
-      return _buildWebView();
+      screen = _buildWebView();
     }
+
+    return PopScope(
+      canPop: _showPlatformSelection,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        if (!_showPlatformSelection && !_usingGeminiAPI && !kIsWeb) {
+          if (await _controller.canGoBack()) {
+            await _controller.goBack();
+            return;
+          }
+        }
+        await _showPlatformSelectionScreen();
+      },
+      child: screen,
+    );
   }
 }
 
@@ -4910,7 +5044,6 @@ class _ApiException implements Exception {
   String toString() => cleanMessage;
 }
 
-// UI Models
 class GeminiModel {
   final String id;
   final String name;
@@ -4968,7 +5101,10 @@ class ChatBubbleWithThinking extends StatefulWidget {
   final bool enableAutoScroll;
   final int turnNumber;
   final String? originalPrompt;
+  final String modelName;
   final bool showReportButton;
+  final bool showDeleteButton;
+  final VoidCallback? onDeletePressed;
   final VoidCallback? onContinuePressed;
   final VoidCallback? onRetryPressed;
   final VoidCallback? onCancelPressed;
@@ -4979,7 +5115,10 @@ class ChatBubbleWithThinking extends StatefulWidget {
     this.enableAutoScroll = false,
     this.turnNumber = 0,
     this.originalPrompt,
+    this.modelName = 'Gemini 2.5 Series',
     this.showReportButton = false,
+    this.showDeleteButton = false,
+    this.onDeletePressed,
     this.onContinuePressed,
     this.onRetryPressed,
     this.onCancelPressed,
@@ -5032,25 +5171,27 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
           children: [
             const Icon(Icons.psychology, size: 16, color: Colors.purpleAccent),
             const SizedBox(width: 8),
-            Text(
-              widget.message.thinkingTime != null
-                  ? '🧠 Reasoning summary · ${_formatThinkingTime(widget.message.thinkingTime!)}'
-                  : '🧠 Reasoning summary',
-              style: const TextStyle(
-                color: Colors.purpleAccent,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+            Expanded(
+              child: Text(
+                widget.message.thinkingTime != null
+                    ? '🧠 Reasoning summary · ${_formatThinkingTime(widget.message.thinkingTime!)}'
+                    : '🧠 Reasoning summary',
+                style: const TextStyle(
+                  color: Colors.purpleAccent,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            const Spacer(),
           ],
         ),
         children: [
           Container(
             padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
+            decoration: const BoxDecoration(
               color: Colors.black,
-              borderRadius: const BorderRadius.only(
+              borderRadius: BorderRadius.only(
                 bottomLeft: Radius.circular(10),
                 bottomRight: Radius.circular(10),
               ),
@@ -5385,11 +5526,13 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
                   onPressed: () => Navigator.of(context).pop(),
                 ),
               ),
-              body: Center(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.all(16),
-                  child: _buildTableWidget(rows),
+              body: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.all(16),
+                    child: _buildTableWidget(rows),
+                  ),
                 ),
               ),
             ),
@@ -5531,6 +5674,34 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
     );
   }
 
+  Widget _buildDeletePill() {
+    if (!widget.showDeleteButton || widget.onDeletePressed == null) {
+      return const SizedBox.shrink();
+    }
+    return InkWell(
+      onTap: widget.onDeletePressed,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.redAccent.withAlpha(30),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.redAccent.withAlpha(110), width: 1),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_outline, size: 14, color: Colors.redAccent),
+            SizedBox(width: 4),
+            Text(
+              'Delete',
+              style: TextStyle(color: Colors.redAccent, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildMessageContent(ChatMessage message) {
     if (message.isLoading) {
       return Row(
@@ -5575,13 +5746,21 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
             displayText,
             style: const TextStyle(color: Colors.redAccent, fontSize: 14),
           ),
-          if (message.canRetry) ...[
+          if (message.canRetry ||
+              (widget.showDeleteButton && widget.onDeletePressed != null)) ...[
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _buildRetryButton(),
-                const SizedBox(width: 8),
-                _buildCancelButton(),
+                if (message.canRetry) _buildRetryButton(),
+                if (message.canRetry) _buildCancelButton(),
+                if (widget.showDeleteButton && widget.onDeletePressed != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: _buildDeletePill(),
+                  ),
               ],
             ),
           ],
@@ -5662,7 +5841,7 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
 
   Widget _buildRetryButton() {
     return Container(
-      margin: const EdgeInsets.only(top: 12),
+      margin: const EdgeInsets.only(top: 4),
       child: ElevatedButton(
         onPressed: widget.onRetryPressed,
         style: ElevatedButton.styleFrom(
@@ -5750,35 +5929,8 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
                 ),
               ),
             ),
-          if (widget.onRetryPressed != null)
-            InkWell(
-              onTap: widget.onRetryPressed,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.green.withAlpha(30),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.green.withAlpha(100),
-                    width: 1,
-                  ),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.refresh, size: 14, color: Colors.green),
-                    SizedBox(width: 6),
-                    Text(
-                      'Regenerate',
-                      style: TextStyle(color: Colors.green, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          if (widget.showDeleteButton && widget.onDeletePressed != null)
+            _buildDeletePill(),
         ],
       ),
     );
@@ -5797,7 +5949,7 @@ ${widget.originalPrompt ?? "Prompt not captured"}
 ${widget.message.text}
 
 --- METADATA ---
-Model: Gemini 2.5 Series
+Model: ${widget.modelName}
 Time: ${widget.message.timestamp.toIso8601String()}
 ''';
 
@@ -5847,23 +5999,32 @@ Time: ${widget.message.timestamp.toIso8601String()}
             style: const TextStyle(color: Colors.white, fontSize: 14),
           ),
         ),
-        const SizedBox(height: 4),
-        GestureDetector(
-          onTap: () => setState(() => _userExpanded = !_userExpanded),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _userExpanded ? Icons.expand_less : Icons.expand_more,
-                size: 14,
-                color: Colors.white70,
-              ),
-              Text(
-                _userExpanded ? 'Show less' : 'Show more',
-                style: const TextStyle(color: Colors.white70, fontSize: 11),
-              ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.showDeleteButton && widget.onDeletePressed != null) ...[
+              _buildDeletePill(),
+              const SizedBox(width: 10),
             ],
-          ),
+            GestureDetector(
+              onTap: () => setState(() => _userExpanded = !_userExpanded),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _userExpanded ? Icons.expand_less : Icons.expand_more,
+                    size: 14,
+                    color: Colors.white70,
+                  ),
+                  Text(
+                    _userExpanded ? 'Show less' : 'Show more',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -5968,7 +6129,7 @@ Time: ${widget.message.timestamp.toIso8601String()}
                               message.text.isEmpty &&
                               message.images != null &&
                               message.images!.isNotEmpty &&
-                              !message.isLoading)
+                              !message.isLoading) ...[
                             const Text(
                               '[Image attached]',
                               style: TextStyle(
@@ -5977,6 +6138,12 @@ Time: ${widget.message.timestamp.toIso8601String()}
                                 fontStyle: FontStyle.italic,
                               ),
                             ),
+                            if (widget.showDeleteButton &&
+                                widget.onDeletePressed != null) ...[
+                              const SizedBox(height: 6),
+                              _buildDeletePill(),
+                            ],
+                          ],
                           if (message.isIncomplete &&
                               !message.isUser &&
                               !message.isError &&

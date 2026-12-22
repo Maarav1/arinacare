@@ -1,8 +1,12 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shimmer/shimmer.dart';
 
 class OnlineUsersScreen extends StatefulWidget {
@@ -12,30 +16,38 @@ class OnlineUsersScreen extends StatefulWidget {
   State<OnlineUsersScreen> createState() => _OnlineUsersScreenState();
 }
 
-class _OnlineUsersScreenState extends State<OnlineUsersScreen> 
+class _OnlineUsersScreenState extends State<OnlineUsersScreen>
     with WidgetsBindingObserver {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  final GlobalKey<RefreshIndicatorState> _refreshIndicatorKey = 
+  final GlobalKey<RefreshIndicatorState> _refreshIndicatorKey =
       GlobalKey<RefreshIndicatorState>();
-  
+
+  static const Duration _onlineFreshnessWindow = Duration(minutes: 15);
+  Timer? _heartbeatTimer;
+
   @override
   void initState() {
     super.initState();
-    _updateUserOnlineStatus(true);
     WidgetsBinding.instance.addObserver(this);
+    _updateUserOnlineStatus(true);
+    _heartbeatTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      _updateUserOnlineStatus(true);
+    });
   }
 
   @override
   void dispose() {
+    _heartbeatTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    _updateUserOnlineStatus(false);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
       _updateUserOnlineStatus(false);
     } else if (state == AppLifecycleState.resumed) {
       _updateUserOnlineStatus(true);
@@ -46,25 +58,34 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
     try {
       final user = _auth.currentUser;
       if (user != null) {
-        await _firestore.collection('users').doc(user.uid).update({
+        await _firestore.collection('users').doc(user.uid).set({
           'isOnline': isOnline,
           'lastSeen': FieldValue.serverTimestamp(),
-        });
+        }, SetOptions(merge: true));
       }
-    } catch (e) {
-      debugPrint('Error updating online status: $e');
-    }
+    } catch (_) {}
+  }
+
+  static DateTime? _parseLastSeen(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
+    return null;
+  }
+
+  bool _isActivelyOnline(Map<String, dynamic> data) {
+    if (data['isOnline'] != true) return false;
+    final lastSeen = _parseLastSeen(data['lastSeen']);
+    if (lastSeen == null) return false;
+    return DateTime.now().difference(lastSeen) <= _onlineFreshnessWindow;
   }
 
   Stream<QuerySnapshot> get _onlineUsersStream {
     return _firestore
         .collection('users')
         .where('isOnline', isEqualTo: true)
-        .snapshots()
-        .handleError((error) {
-      debugPrint('Firestore stream error: $error');
-      throw error;
-    });
+        .snapshots();
   }
 
   @override
@@ -73,10 +94,7 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
       appBar: AppBar(
         title: const Text(
           'Online Now',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 20,
-          ),
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
         ),
         backgroundColor: Colors.blue.shade700,
         foregroundColor: Colors.white,
@@ -90,30 +108,37 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
           ),
         ],
       ),
-      body: RefreshIndicator(
-        key: _refreshIndicatorKey,
-        onRefresh: () async {
-          setState(() {});
-        },
-        child: StreamBuilder<QuerySnapshot>(
-          stream: _onlineUsersStream,
-          builder: (context, snapshot) {
-            return Column(
-              children: [
-                _buildConnectionStatus(snapshot),
-                Expanded(
-                  child: _buildContent(snapshot),
-                ),
-              ],
-            );
-          },
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: RefreshIndicator(
+              key: _refreshIndicatorKey,
+              onRefresh: () async {
+                await _updateUserOnlineStatus(true);
+                if (mounted) setState(() {});
+              },
+              child: StreamBuilder<QuerySnapshot>(
+                stream: _onlineUsersStream,
+                builder: (context, snapshot) {
+                  return Column(
+                    children: [
+                      _buildConnectionStatus(snapshot),
+                      Expanded(child: _buildContent(snapshot)),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 
   Widget _buildConnectionStatus(AsyncSnapshot<QuerySnapshot> snapshot) {
-    if (snapshot.connectionState == ConnectionState.waiting) {
+    if (snapshot.connectionState == ConnectionState.waiting &&
+        !snapshot.hasData) {
       return Container(
         padding: const EdgeInsets.symmetric(vertical: 8),
         color: Colors.blue.shade50,
@@ -164,22 +189,16 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
       );
     }
 
-    return const SizedBox();
+    return const SizedBox.shrink();
   }
 
   Widget _buildContent(AsyncSnapshot<QuerySnapshot> snapshot) {
-    debugPrint('Connection state: ${snapshot.connectionState}');
-    debugPrint('Has error: ${snapshot.hasError}');
-    debugPrint('Error: ${snapshot.error}');
-    debugPrint('Has data: ${snapshot.hasData}');
-    debugPrint('Data length: ${snapshot.data?.docs.length ?? 0}');
-
-    if (snapshot.connectionState == ConnectionState.waiting) {
+    if (snapshot.connectionState == ConnectionState.waiting &&
+        !snapshot.hasData) {
       return _buildShimmerLoader();
     }
 
     if (snapshot.hasError) {
-      debugPrint('Stream error: ${snapshot.error}');
       return _buildErrorState(snapshot.error.toString());
     }
 
@@ -187,210 +206,183 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
       return _buildEmptyState();
     }
 
-    final onlineUsers = snapshot.data!.docs;
     final currentUserId = _auth.currentUser?.uid;
+    final activeUsers =
+        snapshot.data!.docs.where((user) {
+          if (user.id == currentUserId) return false;
+          final data = (user.data() as Map<String, dynamic>?) ?? {};
+          return _isActivelyOnline(data);
+        }).toList();
 
-    final otherOnlineUsers = onlineUsers
-        .where((user) => user.id != currentUserId)
-        .toList();
-
-    if (otherOnlineUsers.isEmpty) {
+    if (activeUsers.isEmpty) {
       return _buildEmptyState();
     }
 
-    return _buildUserList(otherOnlineUsers);
+    return _buildUserList(activeUsers);
   }
 
   Widget _buildShimmerLoader() {
-    return Padding(
+    return ListView.builder(
       padding: const EdgeInsets.all(16.0),
-      child: ListView.builder(
-        itemCount: 10,
-        itemBuilder: (context, index) {
-          return Shimmer.fromColors(
-            baseColor: Colors.grey[300]!,
-            highlightColor: Colors.grey[100]!,
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 50,
-                    height: 50,
-                    decoration: const BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: double.infinity,
-                          height: 16,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(height: 8),
-                        Container(
-                          width: 100,
-                          height: 14,
-                          color: Colors.white,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+      itemCount: 8,
+      itemBuilder: (context, index) {
+        return Shimmer.fromColors(
+          baseColor: Colors.grey[300]!,
+          highlightColor: Colors.grey[100]!,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
             ),
-          );
-        },
-      ),
+            child: Row(
+              children: [
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: double.infinity,
+                        height: 16,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(height: 8),
+                      Container(width: 100, height: 14, color: Colors.white),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
   Widget _buildErrorState(String error) {
-    String errorMessage = 'Please check your internet connection';
+    String errorMessage = 'Please check your internet connection.';
     String errorTitle = 'Connection Error';
 
-    if (error.contains('PERMISSION_DENIED')) {
+    if (error.contains('PERMISSION_DENIED') ||
+        error.contains('permission-denied')) {
       errorTitle = 'Permission Denied';
-      errorMessage = 'You don\'t have permission to view online users. Please check Firestore security rules.';
-    } else if (error.contains('UNAVAILABLE')) {
+      errorMessage =
+          "You don't have permission to view online users. Please check Firestore security rules.";
+    } else if (error.contains('UNAVAILABLE') || error.contains('unavailable')) {
       errorTitle = 'Service Unavailable';
-      errorMessage = 'Firestore service is temporarily unavailable. Please try again later.';
-    } else if (error.contains('isOnline')) {
-      errorTitle = 'Data Error';
-      errorMessage = 'The "isOnline" field might not exist in your Firestore database.';
+      errorMessage =
+          'Firestore service is temporarily unavailable. Please try again later.';
     }
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.error_outline,
-              size: 64,
-              color: Colors.red.shade400,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              errorTitle,
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Colors.red,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              errorMessage,
-              style: TextStyle(
-                fontSize: 16,
-                color: Colors.grey.shade600,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Technical details: ${error.substring(0, error.length < 100 ? error.length : 100)}...',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.grey.shade500,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                FilledButton.icon(
-                  onPressed: () => _refreshIndicatorKey.currentState?.show(),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Try Again'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.blue.shade700,
-                    foregroundColor: Colors.white,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                OutlinedButton.icon(
-                  onPressed: () {
-                    if (mounted) {
-                      context.pop();
-                    }
-                  },
-                  icon: const Icon(Icons.arrow_back),
-                  label: const Text('Go Back'),
-                ),
-              ],
-            ),
-          ],
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(24.0),
+      children: [
+        const SizedBox(height: 60),
+        Icon(Icons.error_outline, size: 64, color: Colors.red.shade400),
+        const SizedBox(height: 16),
+        Text(
+          errorTitle,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            color: Colors.red,
+          ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
+        const SizedBox(height: 8),
+        Text(
+          errorMessage,
+          style: TextStyle(fontSize: 15, color: Colors.grey.shade600),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 24),
+        Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.people_outline_rounded,
-              size: 80,
-              color: Colors.grey.shade400,
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'No Users Online',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: Colors.grey,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'When users come online, they\'ll appear here',
-              style: TextStyle(
-                fontSize: 16,
-                color: Colors.grey.shade600,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Check back later to connect with others',
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey.shade500,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
             FilledButton.icon(
               onPressed: () => _refreshIndicatorKey.currentState?.show(),
               icon: const Icon(Icons.refresh),
-              label: const Text('Refresh'),
+              label: const Text('Try Again'),
               style: FilledButton.styleFrom(
                 backgroundColor: Colors.blue.shade700,
                 foregroundColor: Colors.white,
               ),
             ),
+            const SizedBox(width: 12),
+            OutlinedButton.icon(
+              onPressed: () {
+                if (context.canPop()) {
+                  context.pop();
+                } else {
+                  context.go('/home');
+                }
+              },
+              icon: const Icon(Icons.arrow_back),
+              label: const Text('Go Back'),
+            ),
           ],
         ),
-      ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(24.0),
+      children: [
+        const SizedBox(height: 80),
+        Icon(
+          Icons.people_outline_rounded,
+          size: 80,
+          color: Colors.grey.shade400,
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'No Users Online',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.bold,
+            color: Colors.grey,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          "When users are active, they'll appear here.",
+          style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Check back later to connect with others',
+          style: TextStyle(fontSize: 14, color: Colors.grey.shade500),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 24),
+        Center(
+          child: FilledButton.icon(
+            onPressed: () => _refreshIndicatorKey.currentState?.show(),
+            icon: const Icon(Icons.refresh),
+            label: const Text('Refresh'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.blue.shade700,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -443,11 +435,12 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
         ),
         Expanded(
           child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(16),
             itemCount: users.length,
             itemBuilder: (context, index) {
               final user = users[index];
-              final userData = user.data() as Map<String, dynamic>;
+              final userData = (user.data() as Map<String, dynamic>?) ?? {};
               return _buildUserCard(user.id, userData);
             },
           ),
@@ -456,23 +449,32 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
     );
   }
 
+  String _resolveDisplayName(Map<String, dynamic> userData) {
+    final fullName = (userData['fullName'] as String?)?.trim() ?? '';
+    if (fullName.isNotEmpty) return fullName;
+
+    final firstName = (userData['firstName'] as String?)?.trim() ?? '';
+    final lastName = (userData['lastName'] as String?)?.trim() ?? '';
+    final combined = '$firstName $lastName'.trim();
+    if (combined.isNotEmpty) return combined;
+
+    final email =
+        (userData['userEmail'] as String?) ??
+        (userData['email'] as String?) ??
+        '';
+    final prefix = email.split('@').first.trim();
+    return prefix.isNotEmpty ? prefix : 'User';
+  }
+
   Widget _buildUserCard(String userId, Map<String, dynamic> userData) {
-    final firstName = userData['firstName'] ?? 'User';
-    final lastName = userData['lastName'] ?? '';
-    final fullName = '$firstName $lastName'.trim();
-    final email = userData['userEmail'] ?? userData['email'] ?? '';
-    final displayName = fullName.isNotEmpty ? fullName : email.split('@')[0];
-    final profilePictureUrl = userData['profilePictureUrl'];
-    final lastSeen = userData['lastSeen'] != null 
-        ? (userData['lastSeen'] as Timestamp).toDate()
-        : DateTime.now();
+    final displayName = _resolveDisplayName(userData);
+    final profilePictureUrl = (userData['profilePictureUrl'] as String?) ?? '';
+    final lastSeen = _parseLastSeen(userData['lastSeen']) ?? DateTime.now();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 2,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
         onTap: () => _navigateToUserProfile(userId),
         borderRadius: BorderRadius.circular(12),
@@ -480,50 +482,43 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              // Profile Picture with online indicator
-              GestureDetector(
-                onTap: () => _navigateToUserProfile(userId),
-                child: Stack(
-                  children: [
-                    Hero(
-                      tag: 'profile_image_$userId',
-                      child: CircleAvatar(
-                        radius: 26,
-                        backgroundColor: Colors.grey.shade200,
-                        backgroundImage: profilePictureUrl != null
-                            ? CachedNetworkImageProvider(profilePictureUrl)
-                            : null,
-                        child: profilePictureUrl == null
-                            ? const Icon(
+              Stack(
+                children: [
+                  Hero(
+                    tag: 'profile_image_$userId',
+                    child: CircleAvatar(
+                      radius: 26,
+                      backgroundColor: Colors.grey.shade200,
+                      backgroundImage:
+                          profilePictureUrl.isNotEmpty
+                              ? CachedNetworkImageProvider(profilePictureUrl)
+                              : null,
+                      child:
+                          profilePictureUrl.isEmpty
+                              ? const Icon(
                                 Icons.person,
                                 size: 24,
                                 color: Colors.grey,
                               )
-                            : null,
+                              : null,
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 0,
+                    right: 0,
+                    child: Container(
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: Colors.green,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
                       ),
                     ),
-                    // Online indicator
-                    Positioned(
-                      bottom: 0,
-                      right: 0,
-                      child: Container(
-                        width: 14,
-                        height: 14,
-                        decoration: BoxDecoration(
-                          color: Colors.green,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white,
-                            width: 2,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
               const SizedBox(width: 12),
-              // User Info
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -542,7 +537,9 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.green.shade50,
                             borderRadius: BorderRadius.circular(8),
@@ -586,12 +583,10 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
                   ],
                 ),
               ),
-              // Action Buttons
               Row(
                 children: [
-                  // Message Button
                   IconButton(
-                    onPressed: () async => await _startChat(userId, userData),
+                    onPressed: () => _startChat(userId, userData),
                     icon: Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
@@ -606,7 +601,6 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
                     ),
                     tooltip: 'Send Message',
                   ),
-                  // More Options
                   PopupMenuButton<String>(
                     icon: Container(
                       padding: const EdgeInsets.all(8),
@@ -620,39 +614,53 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
                         color: Colors.grey.shade700,
                       ),
                     ),
-                    onSelected: (value) => _handleMenuAction(value, userId, userData),
-                    itemBuilder: (context) => [
-                      const PopupMenuItem(
-                        value: 'message',
-                        child: Row(
-                          children: [
-                            Icon(Icons.message, size: 20, color: Colors.blue),
-                            SizedBox(width: 8),
-                            Text('Send Message'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'profile',
-                        child: Row(
-                          children: [
-                            Icon(Icons.person, size: 20, color: Colors.green),
-                            SizedBox(width: 8),
-                            Text('View Profile'),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'share',
-                        child: Row(
-                          children: [
-                            Icon(Icons.share, size: 20, color: Colors.orange),
-                            SizedBox(width: 8),
-                            Text('Share Profile'),
-                          ],
-                        ),
-                      ),
-                    ],
+                    onSelected:
+                        (value) => _handleMenuAction(value, userId, userData),
+                    itemBuilder:
+                        (context) => const [
+                          PopupMenuItem(
+                            value: 'message',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.message,
+                                  size: 20,
+                                  color: Colors.blue,
+                                ),
+                                SizedBox(width: 8),
+                                Text('Send Message'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'profile',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.person,
+                                  size: 20,
+                                  color: Colors.green,
+                                ),
+                                SizedBox(width: 8),
+                                Text('View Profile'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'share',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.share,
+                                  size: 20,
+                                  color: Colors.orange,
+                                ),
+                                SizedBox(width: 8),
+                                Text('Share Profile'),
+                              ],
+                            ),
+                          ),
+                        ],
                   ),
                 ],
               ),
@@ -663,7 +671,11 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
     );
   }
 
-  void _handleMenuAction(String action, String userId, Map<String, dynamic> userData) {
+  void _handleMenuAction(
+    String action,
+    String userId,
+    Map<String, dynamic> userData,
+  ) {
     switch (action) {
       case 'message':
         _startChat(userId, userData);
@@ -678,60 +690,87 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
   }
 
   Future<void> _startChat(String userId, Map<String, dynamic> userData) async {
-  final currentUser = _auth.currentUser;
-  if (currentUser == null) {
-    _showSnackBar('Please login to start a chat');
-    return;
-  }
+    final currentUser = _auth.currentUser;
+    if (currentUser == null) {
+      _showSnackBar('Please login to start a chat');
+      return;
+    }
 
-  if (currentUser.uid == userId) {
-    _showSnackBar('You cannot message yourself');
-    return;
-  }
+    if (currentUser.uid == userId) {
+      _showSnackBar('You cannot message yourself');
+      return;
+    }
 
-  final participants = [currentUser.uid, userId]..sort();
-  final chatRoomId = participants.join('_');
+    final participants = [currentUser.uid, userId]..sort();
+    final chatRoomId = participants.join('_');
+    final otherName = _resolveDisplayName(userData);
+    final otherAvatar = (userData['profilePictureUrl'] as String?) ?? '';
 
-  try {
-    if (!mounted) return;
-    
-    await _firestore.collection('chatRooms').doc(chatRoomId).set({
-      'participants': participants,
-      'participantNames': {
-        currentUser.uid: _getCurrentUserName(),
-        userId: userData['firstName'] ?? 'User',
-      },
-      'lastMessage': '',
-      'lastMessageTime': FieldValue.serverTimestamp(),
-      'createdAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    try {
+      String currentName = _getCurrentUserName();
+      String currentAvatar = '';
+      try {
+        final meDoc =
+            await _firestore.collection('users').doc(currentUser.uid).get();
+        if (meDoc.exists && meDoc.data() != null) {
+          currentName = _resolveDisplayName(meDoc.data()!);
+          currentAvatar = (meDoc.data()!['profilePictureUrl'] as String?) ?? '';
+        }
+      } catch (_) {}
 
-    if (!mounted) return;
-    
-    context.push('/chat/$chatRoomId', extra: {
-      'otherUserName': userData['firstName'] ?? 'User',
-      'otherUserId': userId,
-    });
-  } catch (e) {
-    debugPrint('Error starting chat: $e');
-    if (mounted) {
-      _showSnackBar('Failed to start chat');
+      final roomRef = _firestore.collection('chat_rooms').doc(chatRoomId);
+      final existingRoom = await roomRef.get();
+
+      await roomRef.set({
+        'participants': participants,
+        'participantNames': {currentUser.uid: currentName, userId: otherName},
+        'participantAvatars': {
+          currentUser.uid: currentAvatar,
+          userId: otherAvatar,
+        },
+        if (!existingRoom.exists) ...{
+          'lastMessage': '',
+          'lastMessageTime': FieldValue.serverTimestamp(),
+          'createdAt': FieldValue.serverTimestamp(),
+        },
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (!mounted) return;
+
+      context.push(
+        '/chat/$chatRoomId',
+        extra: {'otherUserName': otherName, 'otherUserId': userId},
+      );
+    } catch (_) {
+      if (mounted) {
+        _showSnackBar('Failed to start chat');
+      }
     }
   }
-}
 
   String _getCurrentUserName() {
     final user = _auth.currentUser;
-    return user?.displayName ?? user?.email?.split('@')[0] ?? 'You';
+    if (user?.displayName != null && user!.displayName!.trim().isNotEmpty) {
+      return user.displayName!.trim();
+    }
+    return user?.email?.split('@').first ?? 'You';
   }
 
-  void _shareUserProfile(String userId, Map<String, dynamic> userData) {
-    final firstName = userData['firstName'] ?? 'User';
-    final lastName = userData['lastName'] ?? '';
-    final fullName = '$firstName $lastName'.trim();
-    
-    // In a real app, you would use the share package
-    _showSnackBar('Share profile feature would open for $fullName');
+  Future<void> _shareUserProfile(
+    String userId,
+    Map<String, dynamic> userData,
+  ) async {
+    final fullName = _resolveDisplayName(userData);
+    final profileUrl = 'https://maarav1.github.io/denis-marav/profile/$userId';
+    try {
+      await Clipboard.setData(ClipboardData(text: profileUrl));
+      await SharePlus.instance.share(
+        ShareParams(text: 'Check out $fullName on ArinaCave: $profileUrl'),
+      );
+    } catch (_) {
+      _showSnackBar('Profile link copied to clipboard');
+    }
   }
 
   String _formatLastSeen(DateTime lastSeen) {
@@ -750,19 +789,13 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
   }
 
   void _navigateToUserProfile(String userId) {
-    try {
-      if (mounted) {
-        context.push('/profile/$userId', extra: {
-          'userId': userId,
-        });
-      }
-    } catch (e) {
-      debugPrint('Error navigating to profile: $e');
-      _showSnackBar('Failed to open profile');
-    }
+    if (!mounted || userId.trim().isEmpty) return;
+    context.push('/profile/$userId');
   }
 
   void _showSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -775,41 +808,42 @@ class _OnlineUsersScreenState extends State<OnlineUsersScreen>
   void _showInfoDialog() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.info, color: Colors.blue),
-            SizedBox(width: 8),
-            Text('Online Users Info'),
-          ],
-        ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'This screen shows all users who are currently online.',
-              style: TextStyle(fontSize: 14),
+      builder:
+          (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.info, color: Colors.blue),
+                SizedBox(width: 8),
+                Text('Online Users Info'),
+              ],
             ),
-            SizedBox(height: 12),
-            Text(
-              'Features:',
-              style: TextStyle(fontWeight: FontWeight.bold),
+            content: const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'This screen shows users who have been active in the last 15 minutes.',
+                  style: TextStyle(fontSize: 14),
+                ),
+                SizedBox(height: 12),
+                Text(
+                  'Features:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 8),
+                Text('• Tap any user to view their profile'),
+                Text('• Message button to start chatting'),
+                Text('• Online status updates in real time'),
+                Text('• Pull down to refresh the list'),
+              ],
             ),
-            SizedBox(height: 8),
-            Text('• Tap any user to view their profile'),
-            Text('• Message button to start chatting'),
-            Text('• Online status updates in real-time'),
-            Text('• Pull down to refresh the list'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Got it'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Got it'),
+              ),
+            ],
           ),
-        ],
-      ),
     );
   }
 }

@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:go_router/go_router.dart';
+
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shimmer/shimmer.dart';
 
 class FriendsScreen extends StatefulWidget {
@@ -15,16 +16,16 @@ class FriendsScreen extends StatefulWidget {
 }
 
 class _FriendsScreenState extends State<FriendsScreen> {
-  final User? _currentUser = FirebaseAuth.instance.currentUser;
   final TextEditingController _searchController = TextEditingController();
   final FirebaseFunctions _functions = FirebaseFunctions.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   String _searchQuery = '';
-  bool _isLoading = false;
   bool _showFriendsList = true;
   final Map<String, String> _requestStatus = {};
   final FocusNode _searchFocusNode = FocusNode();
   Timer? _searchDebounceTimer;
+
+  User? get _currentUser => FirebaseAuth.instance.currentUser;
 
   @override
   void initState() {
@@ -34,7 +35,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   void _onFocusChange() {
-    if (!_searchFocusNode.hasFocus && _searchQuery.isEmpty) {
+    if (!_searchFocusNode.hasFocus && _searchQuery.isEmpty && mounted) {
       setState(() => _showFriendsList = true);
     }
   }
@@ -64,59 +65,104 @@ class _FriendsScreenState extends State<FriendsScreen> {
     super.dispose();
   }
 
-  // FIXED: Added permission check and better error handling
-  Future<void> _sendFriendRequest(String recipientId) async {
-    if (_isLoading || _currentUser == null) return;
-    
-    // Don't send request to yourself
-    if (recipientId == _currentUser.uid) {
-      _showErrorSnackBar('You cannot send friend request to yourself');
+  static DateTime? _parseDate(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
+    return null;
+  }
+
+  Future<void> _sendFriendRequest(
+    String recipientId,
+    String recipientName,
+  ) async {
+    final user = _currentUser;
+    if (user == null) {
+      _showErrorSnackBar('Please sign in to add friends');
       return;
     }
 
+    if (recipientId == user.uid) {
+      _showErrorSnackBar('You cannot send a friend request to yourself');
+      return;
+    }
+
+    if (_requestStatus[recipientId] == 'sending') return;
+
     setState(() {
-      _isLoading = true;
       _requestStatus[recipientId] = 'sending';
     });
 
     try {
-      final HttpsCallable callable = _functions.httpsCallable('sendFriendRequest');
-      final result = await callable.call({
-        'toUserId': recipientId,
-        'currentUserId': _currentUser.uid,
+      try {
+        final HttpsCallable callable = _functions.httpsCallable(
+          'sendFriendRequest',
+        );
+        final result = await callable
+            .call({'toUserId': recipientId, 'currentUserId': user.uid})
+            .timeout(const Duration(seconds: 10));
+
+        final data = result.data as Map?;
+        if (data?['success'] == true) {
+          if (!mounted) return;
+          _showSuccessSnackBar('Friend request sent successfully!');
+          setState(() => _requestStatus[recipientId] = 'sent');
+          return;
+        }
+      } on FirebaseFunctionsException {
+        // Fall through to direct Firestore fallback
+      } on TimeoutException {
+        // Fall through to direct Firestore fallback
+      }
+
+      final requestId = '${user.uid}_$recipientId';
+      final existing =
+          await _firestore.collection('friend_requests').doc(requestId).get();
+      if (existing.exists) {
+        if (!mounted) return;
+        _showSuccessSnackBar('Friend request already sent');
+        setState(() => _requestStatus[recipientId] = 'sent');
+        return;
+      }
+
+      await _firestore.collection('friend_requests').doc(requestId).set({
+        'from': user.uid,
+        'to': recipientId,
+        'senderId': user.uid,
+        'receiverId': recipientId,
+        'status': 'pending',
+        'createdAt': FieldValue.serverTimestamp(),
+        'fromName': user.displayName ?? user.email?.split('@').first ?? 'User',
+        'toName': recipientName,
       });
 
-      if (result.data['success'] == true) {
-        if (!mounted) return;
-        
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Friend request sent successfully! 🎉'),
-            backgroundColor: Colors.green.shade600,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
-        );
-
-        setState(() {
-          _requestStatus[recipientId] = 'sent';
-        });
-      } else {
-        if (!mounted) return;
-        _showErrorSnackBar('Error: ${result.data['message']}');
-      }
-    } on FirebaseFunctionsException catch (e) {
       if (!mounted) return;
-      _showErrorSnackBar('Error sending request: ${e.message}');
-    } catch (e) {
+      _showSuccessSnackBar('Friend request sent successfully!');
+      setState(() => _requestStatus[recipientId] = 'sent');
+    } catch (_) {
       if (!mounted) return;
-      _showErrorSnackBar('Unexpected error: ${e.toString()}');
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+      setState(() => _requestStatus[recipientId] = 'error');
+      _showErrorSnackBar('Failed to send friend request. Please try again.');
     }
   }
 
+  void _showSuccessSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.green.shade600,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    );
+  }
+
   void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -132,31 +178,49 @@ class _FriendsScreenState extends State<FriendsScreen> {
     );
   }
 
+  String _resolveDisplayName(Map<String, dynamic> data) {
+    final full = (data['fullName'] as String?)?.trim() ?? '';
+    if (full.isNotEmpty) return full;
+
+    final firstName = (data['firstName'] as String?)?.trim() ?? '';
+    final lastName = (data['lastName'] as String?)?.trim() ?? '';
+    final combined = '$firstName $lastName'.trim();
+    if (combined.isNotEmpty) return combined;
+
+    final email =
+        (data['email'] as String?) ?? (data['userEmail'] as String?) ?? '';
+    final prefix = email.split('@').first.trim();
+    return prefix.isNotEmpty ? prefix : 'User';
+  }
+
   Widget _buildFriendListItem(
     DocumentSnapshot friend, {
     required bool isCurrentFriend,
   }) {
-    final data = friend.data() as Map<String, dynamic>;
-    final profilePictureUrl = data['profilePictureUrl'] ?? '';
-    final firstName = data['firstName'] ?? '';
-    final lastName = data['lastName'] ?? '';
-    final displayName = '$firstName $lastName'.trim();
-    final email = data['email'] ?? '';
+    final data = (friend.data() as Map<String, dynamic>?) ?? {};
+    final profilePictureUrl = (data['profilePictureUrl'] as String?) ?? '';
+    final displayName = _resolveDisplayName(data);
+    final email =
+        (data['email'] as String?) ?? (data['userEmail'] as String?) ?? '';
     final userId = friend.id;
     final requestStatus = _requestStatus[userId] ?? '';
-    final isOnline = data['isOnline'] ?? false;
-    final lastSeen = data['lastSeen'] != null 
-        ? (data['lastSeen'] as Timestamp).toDate() 
-        : null;
+    final lastSeen = _parseDate(data['lastSeen']);
+    final isRecentlyOnline =
+        data['isOnline'] == true &&
+        lastSeen != null &&
+        DateTime.now().difference(lastSeen).inMinutes <= 15;
+
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(),
+            color: Colors.black.withValues(alpha: 0.06),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -167,19 +231,25 @@ class _FriendsScreenState extends State<FriendsScreen> {
           children: [
             CircleAvatar(
               radius: 24,
-              backgroundColor: Theme.of(context).colorScheme.primary.withValues(),
-              backgroundImage: profilePictureUrl.isNotEmpty
-                  ? CachedNetworkImageProvider(profilePictureUrl)
-                  : null,
-              child: profilePictureUrl.isEmpty
-                  ? Icon(
-                      Icons.person,
-                      color: Theme.of(context).colorScheme.primary,
-                      size: 20,
-                    )
-                  : null,
+              backgroundColor: colorScheme.primary.withValues(alpha: 0.12),
+              backgroundImage:
+                  profilePictureUrl.isNotEmpty
+                      ? CachedNetworkImageProvider(profilePictureUrl)
+                      : null,
+              child:
+                  profilePictureUrl.isEmpty
+                      ? Text(
+                        displayName.isNotEmpty
+                            ? displayName[0].toUpperCase()
+                            : 'U',
+                        style: TextStyle(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      )
+                      : null,
             ),
-            if (isCurrentFriend && isOnline)
+            if (isCurrentFriend && isRecentlyOnline)
               Positioned(
                 bottom: 0,
                 right: 0,
@@ -196,11 +266,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
           ],
         ),
         title: Text(
-          displayName.isNotEmpty ? displayName : 'Unknown User',
-          style: const TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: 16,
-          ),
+          displayName,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -211,30 +278,31 @@ class _FriendsScreenState extends State<FriendsScreen> {
               Text(
                 email,
                 style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface.withValues(),
-                  fontSize: 14,
+                  color: colorScheme.onSurface.withValues(alpha: 0.65),
+                  fontSize: 13.5,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             if (isCurrentFriend)
               Text(
-                isOnline 
-                    ? 'Online now' 
-                    : lastSeen != null 
-                        ? 'Last seen ${_formatLastSeen(lastSeen)}'
-                        : 'Offline',
+                isRecentlyOnline
+                    ? 'Online now'
+                    : lastSeen != null
+                    ? 'Last seen ${_formatLastSeen(lastSeen)}'
+                    : 'Offline',
                 style: TextStyle(
-                  color: isOnline ? Colors.green : Colors.grey,
+                  color: isRecentlyOnline ? Colors.green : Colors.grey,
                   fontSize: 12,
                 ),
               ),
           ],
         ),
-        trailing: isCurrentFriend
-            ? _buildFriendOptions(userId)
-            : _buildFriendRequestButton(userId, requestStatus),
-        onTap: () => context.push('/userProfile/${friend.id}'),
+        trailing:
+            isCurrentFriend
+                ? _buildFriendOptions(userId, data)
+                : _buildFriendRequestButton(userId, displayName, requestStatus),
+        onTap: () => context.push('/userProfile/$userId'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       ),
     );
@@ -251,52 +319,106 @@ class _FriendsScreenState extends State<FriendsScreen> {
     return '${(difference.inDays / 7).floor()}w ago';
   }
 
-  Widget _buildFriendOptions(String userId) {
+  Future<void> _openDirectChat(
+    String otherUserId,
+    Map<String, dynamic> otherData,
+  ) async {
+    final me = _currentUser;
+    if (me == null) {
+      _showErrorSnackBar('Please sign in to send messages');
+      return;
+    }
+
+    final participants = [me.uid, otherUserId]..sort();
+    final chatRoomId = participants.join('_');
+    final otherName = _resolveDisplayName(otherData);
+    final otherAvatar = (otherData['profilePictureUrl'] as String?) ?? '';
+
+    try {
+      String myName = me.displayName ?? me.email?.split('@').first ?? 'User';
+      String myAvatar = '';
+      try {
+        final myDoc = await _firestore.collection('users').doc(me.uid).get();
+        if (myDoc.exists && myDoc.data() != null) {
+          myName = _resolveDisplayName(myDoc.data()!);
+          myAvatar = (myDoc.data()!['profilePictureUrl'] as String?) ?? '';
+        }
+      } catch (_) {}
+
+      final roomRef = _firestore.collection('chat_rooms').doc(chatRoomId);
+      final existing = await roomRef.get();
+
+      await roomRef.set({
+        'participants': participants,
+        'participantNames': {me.uid: myName, otherUserId: otherName},
+        'participantAvatars': {me.uid: myAvatar, otherUserId: otherAvatar},
+        if (!existing.exists) ...{
+          'lastMessage': '',
+          'lastMessageTime': FieldValue.serverTimestamp(),
+          'createdAt': FieldValue.serverTimestamp(),
+        },
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (mounted) {
+        context.push('/chat/$chatRoomId');
+      }
+    } catch (_) {
+      _showErrorSnackBar('Could not open chat');
+    }
+  }
+
+  Widget _buildFriendOptions(String userId, Map<String, dynamic> userData) {
     return PopupMenuButton<String>(
       icon: Icon(
         Icons.more_vert,
-        color: Theme.of(context).colorScheme.onSurface.withValues(),
+        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
       ),
       onSelected: (value) {
         if (value == 'remove') {
           _removeFriend(userId);
         } else if (value == 'message') {
-          context.push('/messages?userId=$userId');
+          _openDirectChat(userId, userData);
         }
       },
-      itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'message',
-          child: Row(
-            children: [
-              Icon(Icons.message, size: 20),
-              SizedBox(width: 8),
-              Text('Send Message'),
-            ],
-          ),
-        ),
-        const PopupMenuItem(
-          value: 'remove',
-          child: Row(
-            children: [
-              Icon(Icons.person_remove, color: Colors.red, size: 20),
-              SizedBox(width: 8),
-              Text('Remove Friend', style: TextStyle(color: Colors.red)),
-            ],
-          ),
-        ),
-      ],
+      itemBuilder:
+          (context) => const [
+            PopupMenuItem(
+              value: 'message',
+              child: Row(
+                children: [
+                  Icon(Icons.message, size: 20, color: Colors.blue),
+                  SizedBox(width: 8),
+                  Text('Send Message'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'remove',
+              child: Row(
+                children: [
+                  Icon(Icons.person_remove, color: Colors.red, size: 20),
+                  SizedBox(width: 8),
+                  Text('Remove Friend', style: TextStyle(color: Colors.red)),
+                ],
+              ),
+            ),
+          ],
     );
   }
 
-  Widget _buildFriendRequestButton(String userId, String requestStatus) {
+  Widget _buildFriendRequestButton(
+    String userId,
+    String displayName,
+    String requestStatus,
+  ) {
     final buttonColor = Theme.of(context).colorScheme.primary;
 
     switch (requestStatus) {
       case 'sending':
         return SizedBox(
-          width: 32,
-          height: 32,
+          width: 28,
+          height: 28,
           child: CircularProgressIndicator(
             strokeWidth: 2,
             valueColor: AlwaysStoppedAnimation<Color>(buttonColor),
@@ -306,21 +428,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: Colors.green.withValues(),
+            color: Colors.green.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Colors.green),
           ),
-          child: Row(
+          child: const Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.check, color: Colors.green, size: 16),
-              const SizedBox(width: 4),
+              SizedBox(width: 4),
               Text(
                 'Sent',
                 style: TextStyle(
                   color: Colors.green,
                   fontSize: 12,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
@@ -329,14 +451,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
       case 'error':
         return IconButton(
           icon: const Icon(Icons.refresh, color: Colors.orange),
-          onPressed: () => _sendFriendRequest(userId),
+          onPressed: () => _sendFriendRequest(userId, displayName),
           tooltip: 'Retry',
         );
       default:
         return FilledButton.tonal(
-          onPressed: () => _sendFriendRequest(userId),
+          onPressed: () => _sendFriendRequest(userId, displayName),
           style: FilledButton.styleFrom(
-            backgroundColor: buttonColor.withValues(),
+            backgroundColor: buttonColor.withValues(alpha: 0.12),
             foregroundColor: buttonColor,
           ),
           child: const Text('Add Friend'),
@@ -345,66 +467,71 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Future<void> _removeFriend(String friendId) async {
+    final uid = _currentUser?.uid;
+    if (uid == null) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove Friend'),
-        content: const Text('Are you sure you want to remove this friend?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+      builder:
+          (ctx) => AlertDialog(
+            title: const Text('Remove Friend'),
+            content: const Text('Are you sure you want to remove this friend?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text(
+                  'Remove',
+                  style: TextStyle(color: Colors.red),
+                ),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text(
-              'Remove',
-              style: TextStyle(color: Colors.red),
-            ),
-          ),
-        ],
-      ),
     );
 
     if (confirmed == true) {
       try {
         final batch = _firestore.batch();
-        
         batch.delete(
-          _firestore.collection('users').doc(_currentUser?.uid).collection('friends').doc(friendId)
+          _firestore
+              .collection('users')
+              .doc(uid)
+              .collection('friends')
+              .doc(friendId),
         );
         batch.delete(
-          _firestore.collection('users').doc(friendId).collection('friends').doc(_currentUser?.uid)
+          _firestore
+              .collection('users')
+              .doc(friendId)
+              .collection('friends')
+              .doc(uid),
         );
-        
         await batch.commit();
-        
+
         if (!mounted) return;
-        
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Friend removed successfully'),
-            backgroundColor: Colors.green.shade600,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      } catch (e) {
+        _showSuccessSnackBar('Friend removed successfully');
+      } catch (_) {
         if (!mounted) return;
-        _showErrorSnackBar('Error removing friend: $e');
+        _showErrorSnackBar('Error removing friend');
       }
     }
   }
 
   Widget _buildSearchField() {
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.all(16.0),
       child: Container(
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
+          color: colorScheme.surface,
           borderRadius: BorderRadius.circular(25),
+          border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(),
+              color: Colors.black.withValues(alpha: 0.06),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -417,26 +544,30 @@ class _FriendsScreenState extends State<FriendsScreen> {
             hintText: 'Search friends by name or email...',
             prefixIcon: Icon(
               Icons.search,
-              color: Theme.of(context).colorScheme.onSurface.withValues(),
+              color: colorScheme.onSurface.withValues(alpha: 0.6),
             ),
             border: InputBorder.none,
-            suffixIcon: _searchQuery.isNotEmpty
-                ? IconButton(
-                    icon: Icon(
-                      Icons.clear,
-                      color: Theme.of(context).colorScheme.onSurface.withValues(),
-                    ),
-                    onPressed: () {
-                      _searchController.clear();
-                      _searchFocusNode.unfocus();
-                      setState(() {
-                        _searchQuery = '';
-                        _showFriendsList = true;
-                      });
-                    },
-                  )
-                : null,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+            suffixIcon:
+                _searchQuery.isNotEmpty
+                    ? IconButton(
+                      icon: Icon(
+                        Icons.clear,
+                        color: colorScheme.onSurface.withValues(alpha: 0.6),
+                      ),
+                      onPressed: () {
+                        _searchController.clear();
+                        _searchFocusNode.unfocus();
+                        setState(() {
+                          _searchQuery = '';
+                          _showFriendsList = true;
+                        });
+                      },
+                    )
+                    : null,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
+            ),
           ),
         ),
       ),
@@ -444,21 +575,18 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Widget _buildFriendsCount(int count) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.primary.withValues(),
+        color: colorScheme.primary.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.people,
-            color: Theme.of(context).colorScheme.primary,
-            size: 24,
-          ),
+          Icon(Icons.people, color: colorScheme.primary, size: 24),
           const SizedBox(width: 12),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -468,16 +596,16 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
-                  color: Theme.of(context).colorScheme.primary,
+                  color: colorScheme.primary,
                 ),
               ),
               Text(
-                count == 0 
+                count == 0
                     ? 'Start building your network!'
-                    : 'Your amazing friend circle',
+                    : 'Your friend circle',
                 style: TextStyle(
                   fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withValues(),
+                  color: colorScheme.onSurface.withValues(alpha: 0.65),
                 ),
               ),
             ],
@@ -540,53 +668,57 @@ class _FriendsScreenState extends State<FriendsScreen> {
   }
 
   Widget _buildEmptyState(bool isSearch) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            isSearch ? Icons.search_off : Icons.people_outline,
-            size: 80,
-            color: Theme.of(context).colorScheme.onSurface.withValues(),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            isSearch ? 'No users found' : 'No friends yet',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              color: Theme.of(context).colorScheme.onSurface.withValues(),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              isSearch ? Icons.search_off : Icons.people_outline,
+              size: 72,
+              color: onSurface.withValues(alpha: 0.4),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            isSearch 
-                ? 'Try searching with different keywords'
-                : 'Search for friends to start connecting!',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface.withValues(),
+            const SizedBox(height: 16),
+            Text(
+              isSearch ? 'No users found' : 'No friends yet',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                color: onSurface.withValues(alpha: 0.8),
+              ),
             ),
-          ),
-          if (!isSearch) ...[
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () {
-                setState(() {
-                  _searchController.clear();
-                  _showFriendsList = false;
-                });
-                _searchFocusNode.requestFocus();
-              },
-              icon: const Icon(Icons.search),
-              label: const Text('Find Friends'),
+            const SizedBox(height: 8),
+            Text(
+              isSearch
+                  ? 'Try searching with different keywords'
+                  : 'Search for people or tap Add Friends above!',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: onSurface.withValues(alpha: 0.6)),
             ),
+            if (!isSearch) ...[
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _searchController.clear();
+                    _showFriendsList = false;
+                  });
+                  _searchFocusNode.requestFocus();
+                },
+                icon: const Icon(Icons.search),
+                label: const Text('Find Friends'),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final uid = _currentUser?.uid;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -595,53 +727,77 @@ class _FriendsScreenState extends State<FriendsScreen> {
         ),
         backgroundColor: Theme.of(context).colorScheme.surface,
         elevation: 0,
+        // Always show back button that safely returns to previous screen or Home
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back',
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/home');
+            }
+          },
+        ),
         actions: [
-          // FIXED: Changed to route to /add
           IconButton(
             icon: const Icon(Icons.person_add_alt_1),
-            onPressed: () => context.go('/add'),
+            onPressed: () => context.push('/add'),
             tooltip: 'Add Friends',
           ),
         ],
       ),
-      body: Column(
-        children: [
-          _buildSearchField(),
-          
-          // Friends count section
-          if (_showFriendsList)
-            StreamBuilder<QuerySnapshot>(
-              stream: _firestore
-                  .collection('users')
-                  .doc(_currentUser?.uid)
-                  .collection('friends')
-                  .snapshots(),
-              builder: (context, friendsSnapshot) {
-                final friendsCount = friendsSnapshot.data?.docs.length ?? 0;
-                return _buildFriendsCount(friendsCount);
-              },
-            ),
-
-          // Main content
-          Expanded(
-            child: _showFriendsList
-                ? _buildFriendsList()
-                : _buildSearchResults(),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child:
+                uid == null
+                    ? const Center(
+                      child: Text('Please sign in to view friends.'),
+                    )
+                    : Column(
+                      children: [
+                        _buildSearchField(),
+                        if (_showFriendsList)
+                          StreamBuilder<QuerySnapshot>(
+                            stream:
+                                _firestore
+                                    .collection('users')
+                                    .doc(uid)
+                                    .collection('friends')
+                                    .snapshots(),
+                            builder: (context, friendsSnapshot) {
+                              final friendsCount =
+                                  friendsSnapshot.data?.docs.length ?? 0;
+                              return _buildFriendsCount(friendsCount);
+                            },
+                          ),
+                        Expanded(
+                          child:
+                              _showFriendsList
+                                  ? _buildFriendsList(uid)
+                                  : _buildSearchResults(uid),
+                        ),
+                      ],
+                    ),
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildFriendsList() {
+  Widget _buildFriendsList(String uid) {
     return StreamBuilder<QuerySnapshot>(
-      stream: _firestore
-          .collection('users')
-          .doc(_currentUser?.uid)
-          .collection('friends')
-          .snapshots(),
+      stream:
+          _firestore
+              .collection('users')
+              .doc(uid)
+              .collection('friends')
+              .snapshots(),
       builder: (context, friendsSnapshot) {
-        if (friendsSnapshot.connectionState == ConnectionState.waiting) {
+        if (friendsSnapshot.connectionState == ConnectionState.waiting &&
+            !friendsSnapshot.hasData) {
           return _buildShimmerLoader();
         }
 
@@ -673,12 +829,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
         return FutureBuilder<List<DocumentSnapshot>>(
           future: Future.wait(
-            friends.map((friendDoc) async {
-              return await _firestore
-                  .collection('users')
-                  .doc(friendDoc.id)
-                  .get();
-            }),
+            friends.map(
+              (friendDoc) =>
+                  _firestore.collection('users').doc(friendDoc.id).get(),
+            ),
           ),
           builder: (context, userSnapshot) {
             if (userSnapshot.connectionState == ConnectionState.waiting) {
@@ -689,16 +843,25 @@ class _FriendsScreenState extends State<FriendsScreen> {
               return Center(child: Text('Error: ${userSnapshot.error}'));
             }
 
-            final users = userSnapshot.data ?? [];
+            final validUsers =
+                (userSnapshot.data ?? [])
+                    .where((doc) => doc.exists && doc.data() != null)
+                    .toList();
+
+            if (validUsers.isEmpty) {
+              return _buildEmptyState(false);
+            }
+
             return RefreshIndicator(
               onRefresh: () async => setState(() {}),
               child: ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                itemCount: users.length,
+                itemCount: validUsers.length,
                 separatorBuilder: (context, index) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   return _buildFriendListItem(
-                    users[index],
+                    validUsers[index],
                     isCurrentFriend: true,
                   );
                 },
@@ -710,89 +873,81 @@ class _FriendsScreenState extends State<FriendsScreen> {
     );
   }
 
-  Widget _buildSearchResults() {
+  Widget _buildSearchResults(String uid) {
     if (_searchQuery.isEmpty) {
       return _buildEmptyState(true);
     }
 
     final normalizedQuery = _searchQuery.toLowerCase();
-    
-    // FIXED: This is the core fix for search
-    // We need to query multiple fields
-    return StreamBuilder<QuerySnapshot>(
-      stream: _firestore
-          .collection('users')
-          .snapshots(),
+
+    return FutureBuilder<List<dynamic>>(
+      future: Future.wait([
+        _firestore.collection('users').limit(150).get(),
+        _firestore.collection('users').doc(uid).collection('friends').get(),
+      ]),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return _buildShimmerLoader();
         }
 
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
+        if (snapshot.hasError || !snapshot.hasData) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text('Could not search users.'),
+                const SizedBox(height: 8),
+                FilledButton(
+                  onPressed: () => setState(() {}),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          );
         }
 
-        if (snapshot.data?.docs.isEmpty ?? true) {
+        final usersSnap = snapshot.data![0] as QuerySnapshot;
+        final friendsSnap = snapshot.data![1] as QuerySnapshot;
+
+        final existingIds = friendsSnap.docs.map((d) => d.id).toSet()..add(uid);
+
+        final results =
+            usersSnap.docs.where((userDoc) {
+              if (existingIds.contains(userDoc.id)) return false;
+              final data = (userDoc.data() as Map<String, dynamic>?) ?? {};
+              final firstName =
+                  (data['firstName'] ?? '').toString().toLowerCase();
+              final lastName =
+                  (data['lastName'] ?? '').toString().toLowerCase();
+              final fullName =
+                  (data['fullName'] ?? '').toString().toLowerCase();
+              final email =
+                  (data['email'] ?? data['userEmail'] ?? '')
+                      .toString()
+                      .toLowerCase();
+              final displayName =
+                  (data['displayName'] ?? '').toString().toLowerCase();
+              final userName =
+                  (data['userName'] ?? '').toString().toLowerCase();
+
+              return firstName.contains(normalizedQuery) ||
+                  lastName.contains(normalizedQuery) ||
+                  fullName.contains(normalizedQuery) ||
+                  email.contains(normalizedQuery) ||
+                  displayName.contains(normalizedQuery) ||
+                  userName.contains(normalizedQuery);
+            }).toList();
+
+        if (results.isEmpty) {
           return _buildEmptyState(true);
         }
 
-        // Filter locally for better flexibility
-        final allUsers = snapshot.data!.docs;
-        
-        final filteredUsers = allUsers.where((userDoc) {
-          final userData = userDoc.data() as Map<String, dynamic>;
-          final firstName = (userData['firstName'] ?? '').toString().toLowerCase();
-          final lastName = (userData['lastName'] ?? '').toString().toLowerCase();
-          final email = (userData['email'] ?? '').toString().toLowerCase();
-          final displayName = (userData['displayName'] ?? '').toString().toLowerCase();
-          
-          // Search in multiple fields
-          return firstName.contains(normalizedQuery) ||
-                 lastName.contains(normalizedQuery) ||
-                 email.contains(normalizedQuery) ||
-                 displayName.contains(normalizedQuery);
-        }).toList();
-
-        if (filteredUsers.isEmpty) {
-          return _buildEmptyState(true);
-        }
-
-        return FutureBuilder<QuerySnapshot>(
-          future: _firestore
-              .collection('users')
-              .doc(_currentUser?.uid)
-              .collection('friends')
-              .get(),
-          builder: (context, friendsSnapshot) {
-            if (friendsSnapshot.connectionState == ConnectionState.waiting) {
-              return _buildShimmerLoader();
-            }
-
-            final existingFriendIds = friendsSnapshot.data?.docs
-                    .map((doc) => doc.id)
-                    .toList() ?? [];
-            existingFriendIds.add(_currentUser?.uid ?? '');
-
-            // Remove current user and existing friends
-            final finalResults = filteredUsers
-                .where((user) => !existingFriendIds.contains(user.id))
-                .toList();
-
-            if (finalResults.isEmpty) {
-              return _buildEmptyState(true);
-            }
-
-            return ListView.separated(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: finalResults.length,
-              separatorBuilder: (context, index) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                return _buildFriendListItem(
-                  finalResults[index],
-                  isCurrentFriend: false,
-                );
-              },
-            );
+        return ListView.separated(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: results.length,
+          separatorBuilder: (context, index) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            return _buildFriendListItem(results[index], isCurrentFriend: false);
           },
         );
       },
