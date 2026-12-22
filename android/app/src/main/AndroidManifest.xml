@@ -2,26 +2,45 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Core Network Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Camera & Storage Permissions -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- Android 13+ Granular Media Permissions -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
+    <!-- Audio & Background Streaming Permissions -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.ACCESS_MEMORY_INFO" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    
-    <!-- For Android 14+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
+    <!-- Notification Permissions (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Package Visibility Queries for Android 11+ (API 30+) -->
     <queries>
-        <!-- Allow internet access for streaming -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
         </intent>
     </queries>
 
@@ -34,50 +53,46 @@
         android:requestLegacyExternalStorage="true"
         android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- For background audio with just_audio -->
-<service
-    android:name="com.ryanheise.audioservice.AudioService"
-    android:exported="false">  <!-- ⭐ CHANGE to false (internal service) -->
-    <intent-filter>
-        <action android:name="android.media.browse.MediaBrowserService" />
-    </intent-filter>
-</service>
-
-        <!-- For ExoPlayer background audio -->
-        <service
-            android:name="com.google.android.exoplayer2.ext.workmanager.WorkManagerScheduler"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-
-        <!-- Notification channel for audio -->
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="audio_channel" />
-        
-        <!-- AppLovin -->
-        <meta-data
-            android:name="applovin.sdk.key"
-            android:value="temp_key_until_approval" />
-
-            <!-- Bypass APPLICATION_ID check for WebView API for Ads -->
-<meta-data
-    android:name="com.google.android.gms.ads.INTEGRATION_MANAGER"
-    android:value="webview"/>
-
-        <!-- Google Mobile Ads -->
+        <!-- Google Mobile Ads Application ID -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="ca-app-pub-1472609237394607~2519847007" />
 
-        <!-- For just_audio background playback -->
+        <!-- WebView API for Mobile Ads -->
         <meta-data
-            android:name="android.media.browse.MediaBrowserService"
-            android:value="com.ryanheise.audioservice.AudioService" />
+            android:name="com.google.android.gms.ads.INTEGRATION_MANAGER"
+            android:value="webview" />
 
-        <!-- Disable battery optimization for background audio -->
+        <!-- Default Firebase Notification Channel ID -->
         <meta-data
-            android:name="android.app.auto_remove_at_low_memory"
-            android:value="false" />
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="audio_channel" />
+
+        <!-- AudioService for just_audio background playback (Android 14+ compliant) -->
+        <service
+            android:name="com.ryanheise.audioservice.AudioService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- MediaButtonReceiver for headset and notification media controls -->
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Image Cropper Activity (Required by image_cropper package) -->
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
 
         <activity
             android:name=".MainActivity"
@@ -94,23 +109,23 @@
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
 
-            <!-- Launcher -->
+            <!-- Main Launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Deep Link for GitHub Pages -->
+            <!-- Deep Link for GitHub Pages Domain -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
+                <data android:scheme="http" />
                 <data android:host="maarav1.github.io" />
-                <data android:pathPrefix="/denis-marav" />
             </intent-filter>
 
-            <!-- Custom Scheme -->
+            <!-- Custom App Scheme (arina://cave/...) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -119,30 +134,17 @@
                 <data android:host="cave" />
             </intent-filter>
 
-            <!-- Audio intent filter for headset controls -->
+            <!-- Headset Media Button Controls -->
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
 
         </activity>
 
-        <!-- For background execution -->
+        <!-- Flutter V2 Embedding Metadata -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
 
-        <!-- Prevent app from being killed in background -->
-        <meta-data
-            android:name="android.app.background_restricted"
-            android:value="false" />
-
-        <!-- Audio notification channel -->
-<receiver 
-    android:name="androidx.media.session.MediaButtonReceiver"
-    android:exported="true">  <!-- ⭐ ADD THIS LINE -->
-    <intent-filter>
-        <action android:name="android.intent.action.MEDIA_BUTTON" />
-    </intent-filter>
-</receiver>
     </application>
 </manifest>

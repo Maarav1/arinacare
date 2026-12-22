@@ -607,7 +607,7 @@ packages:
     source: hosted
     version: "2.26.1"
   drift_dev:
-    dependency: "direct main"
+    dependency: "direct dev"
     description:
       name: drift_dev
       sha256: "0d3f8b33b76cf1c6a82ee34d9511c40957549c4674b8f1688609e6d6c7306588"
@@ -822,14 +822,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.2.2"
-  firebase_functions:
-    dependency: "direct main"
-    description:
-      name: firebase_functions
-      sha256: "905d5eec6c26741931c4cde477177ce1b1eba5ec1967c84c4fe65576ee3c4738"
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.0.1-dev"
   firebase_messaging:
     dependency: "direct main"
     description:
@@ -1109,14 +1101,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutterflow_widgets:
-    dependency: "direct main"
-    description:
-      name: flutterflow_widgets
-      sha256: feb5a5048b30908dd0808df12c2ef33bc8c38f9a627ea3c5d5eb4b7133546b65
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.0.1"
   fluttertoast:
     dependency: "direct main"
     description:
@@ -2923,5 +2907,5 @@ packages:
     source: hosted
     version: "2.1.0"
 sdks:
-  dart: ">=3.7.2 <4.0.0"
+  dart: ">=3.7.0 <4.0.0"
   flutter: ">=3.29.0"

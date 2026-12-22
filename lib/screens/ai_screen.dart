@@ -16,7 +16,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
-// flutter_adsense is web-only; guard it so mobile builds 
+// flutter_adsense is web-only; guard it so mobile builds don't break.
 // ignore: avoid_web_libraries_in_flutter
 import 'adsense_stub.dart' if (dart.library.js_interop) 'adsense_real.dart';
 

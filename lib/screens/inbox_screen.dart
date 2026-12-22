@@ -1,12 +1,13 @@
-import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'post_detail_screen.dart';
+
 import 'friend_requests_screen.dart';
-import 'notification_provider.dart'; // Make sure this import exists
+import 'notification_provider.dart';
+import 'post_detail_screen.dart';
 
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key});
@@ -16,9 +17,10 @@ class InboxScreen extends StatefulWidget {
 }
 
 class _InboxScreenState extends State<InboxScreen> {
-  final User? _currentUser = FirebaseAuth.instance.currentUser;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final ScrollController _scrollController = ScrollController();
+
+  User? get _currentUser => FirebaseAuth.instance.currentUser;
 
   @override
   void dispose() {
@@ -26,8 +28,23 @@ class _InboxScreenState extends State<InboxScreen> {
     super.dispose();
   }
 
+  static DateTime? _parseNullableDate(dynamic raw) {
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
+    return null;
+  }
+
+  void _syncNotificationProvider() {
+    try {
+      context.read<NotificationProvider>().markAllAsRead();
+    } catch (_) {}
+  }
+
   void _showSuccessSnackBar(String message) {
     if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -38,6 +55,7 @@ class _InboxScreenState extends State<InboxScreen> {
 
   void _showErrorSnackBar(String message) {
     if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -52,6 +70,16 @@ class _InboxScreenState extends State<InboxScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Notifications'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/home');
+            }
+          },
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.mark_email_read),
@@ -64,8 +92,8 @@ class _InboxScreenState extends State<InboxScreen> {
                 _clearAllNotifications();
               }
             },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
+            itemBuilder: (context) => const [
+              PopupMenuItem(
                 value: 'clear_all',
                 child: Row(
                   children: [
@@ -79,12 +107,20 @@ class _InboxScreenState extends State<InboxScreen> {
           ),
         ],
       ),
-      body: _buildNotificationsList(),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: _buildNotificationsList(),
+          ),
+        ),
+      ),
     );
   }
 
   Widget _buildNotificationsList() {
-    if (_currentUser == null) {
+    final user = _currentUser;
+    if (user == null) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -100,65 +136,100 @@ class _InboxScreenState extends State<InboxScreen> {
     return StreamBuilder<QuerySnapshot>(
       stream: _firestore
           .collection('notifications')
-          .where('targetUserId', isEqualTo: _currentUser.uid)
-          .orderBy('timestamp', descending: true)
+          .where('targetUserId', isEqualTo: user.uid)
+          .limit(100)
           .snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
 
         if (snapshot.hasError) {
           return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.error_outline, size: 64, color: Colors.red),
-                const SizedBox(height: 16),
-                const Text('Error loading notifications'),
-                const SizedBox(height: 8),
-                Text(
-                  snapshot.error.toString(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.error_outline, size: 64, color: Colors.red),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Error loading notifications',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () => setState(() {}),
+                    child: const Text('Try Again'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        final rawDocs = snapshot.data?.docs ?? [];
+        if (rawDocs.isEmpty) {
+          return RefreshIndicator(
+            onRefresh: () async => setState(() {}),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: const [
+                SizedBox(height: 140),
+                Center(
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.notifications_none,
+                        size: 64,
+                        color: Colors.grey,
+                      ),
+                      SizedBox(height: 16),
+                      Text(
+                        'No notifications yet',
+                        style: TextStyle(fontSize: 16, color: Colors.grey),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'Notifications will appear here',
+                        style: TextStyle(fontSize: 14, color: Colors.grey),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           );
         }
 
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return const Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.notifications_none, size: 64, color: Colors.grey),
-                SizedBox(height: 16),
-                Text(
-                  'No notifications yet',
-                  style: TextStyle(fontSize: 16, color: Colors.grey),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  'Notifications will appear here',
-                  style: TextStyle(fontSize: 14, color: Colors.grey),
-                ),
-              ],
-            ),
-          );
-        }
+        final notifications = List<QueryDocumentSnapshot>.from(rawDocs)
+          ..sort((a, b) {
+            final dataA = (a.data() as Map<String, dynamic>?) ?? {};
+            final dataB = (b.data() as Map<String, dynamic>?) ?? {};
+            final timeA =
+                _parseNullableDate(dataA['timestamp']) ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            final timeB =
+                _parseNullableDate(dataB['timestamp']) ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            return timeB.compareTo(timeA);
+          });
 
-        final notifications = snapshot.data!.docs;
-        final unreadCount = notifications
-            .where((doc) => !(doc.data() as Map<String, dynamic>)['isRead'])
-            .length;
+        final unreadCount = notifications.where((doc) {
+          final data = (doc.data() as Map<String, dynamic>?) ?? {};
+          return data['isRead'] != true;
+        }).length;
 
         return Column(
           children: [
             if (unreadCount > 0)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 8,
+                  horizontal: 16,
+                ),
                 color: Colors.blue.shade50,
                 child: Row(
                   children: [
@@ -176,12 +247,10 @@ class _InboxScreenState extends State<InboxScreen> {
               ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: () async {
-                  // Force refresh by rebuilding the stream
-                  setState(() {});
-                },
+                onRefresh: () async => setState(() {}),
                 child: ListView.builder(
                   controller: _scrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
                   itemCount: notifications.length,
                   itemBuilder: (context, index) {
                     return _buildNotificationItem(notifications[index]);
@@ -196,16 +265,17 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   Widget _buildNotificationItem(DocumentSnapshot notification) {
-    final data = notification.data() as Map<String, dynamic>;
-    final isRead = data['isRead'] ?? false;
-    final type = data['type'] ?? 'unknown';
-    final title = data['title'] ?? 'Notification';
-    final body = data['body'] ?? '';
-    final timestamp = data['timestamp'] as Timestamp?;
-    final triggeredByName = data['triggeredByName'] ?? 'Someone';
-    final postId = data['postId'];
-    final commentId = data['commentId'];
-    final friendRequestId = data['friendRequestId'];
+    final data = (notification.data() as Map<String, dynamic>?) ?? {};
+    final isRead = data['isRead'] == true;
+    final type = data['type']?.toString() ?? 'unknown';
+    final title = data['title']?.toString() ?? 'Notification';
+    final body = data['body']?.toString() ?? '';
+    final timestamp = _parseNullableDate(data['timestamp']);
+    final triggeredByName = data['triggeredByName']?.toString() ?? 'Someone';
+    final triggeredByUserId = data['triggeredByUserId']?.toString();
+    final postId = data['postId']?.toString();
+    final commentId = data['commentId']?.toString();
+    final friendRequestId = data['friendRequestId']?.toString();
 
     return Dismissible(
       key: Key(notification.id),
@@ -217,11 +287,11 @@ class _InboxScreenState extends State<InboxScreen> {
         child: const Icon(Icons.delete, color: Colors.white),
       ),
       confirmDismiss: (direction) async {
-        return await _showDeleteConfirmation(notification.id);
+        return _showDeleteConfirmation(notification.id);
       },
       child: Card(
-        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        color: isRead ? null : Colors.blue.shade50.withValues(),
+        margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        color: isRead ? null : Colors.blue.withValues(alpha: 0.08),
         child: ListTile(
           leading: _getNotificationIcon(type),
           title: Text(
@@ -233,24 +303,23 @@ class _InboxScreenState extends State<InboxScreen> {
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                body,
-                style: TextStyle(
-                  color: isRead ? Colors.grey.shade700 : Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 4),
-              if (timestamp != null)
+              if (body.isNotEmpty)
                 Text(
-                  _formatTimestamp(timestamp),
+                  body,
                   style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.grey.shade600,
+                    color: isRead ? Colors.grey.shade700 : Colors.black87,
                   ),
                 ),
+              if (timestamp != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _formatTimestamp(timestamp),
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                ),
+              ],
             ],
           ),
-          trailing: isRead 
+          trailing: isRead
               ? IconButton(
                   icon: const Icon(Icons.delete_outline, size: 20),
                   onPressed: () => _showDeleteConfirmation(notification.id),
@@ -258,14 +327,15 @@ class _InboxScreenState extends State<InboxScreen> {
                 )
               : const Icon(Icons.circle, color: Colors.blue, size: 12),
           onTap: () => _handleNotificationTap(
-            notification, 
-            type, 
-            triggeredByName, 
-            postId, 
-            commentId, 
-            friendRequestId
+            notification,
+            type,
+            triggeredByName,
+            triggeredByUserId,
+            postId,
+            commentId,
+            friendRequestId,
           ),
-          onLongPress: () => _showNotificationOptions(notification.id),
+          onLongPress: () => _showNotificationOptions(notification.id, isRead),
         ),
       ),
     );
@@ -277,9 +347,6 @@ class _InboxScreenState extends State<InboxScreen> {
 
     switch (type) {
       case 'like_post':
-        iconData = Icons.favorite;
-        iconColor = Colors.red;
-        break;
       case 'like_comment':
         iconData = Icons.favorite;
         iconColor = Colors.red;
@@ -315,9 +382,8 @@ class _InboxScreenState extends State<InboxScreen> {
     );
   }
 
-  String _formatTimestamp(Timestamp timestamp) {
+  String _formatTimestamp(DateTime time) {
     final now = DateTime.now();
-    final time = timestamp.toDate();
     final difference = now.difference(time);
 
     if (difference.inSeconds < 60) {
@@ -334,38 +400,44 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   void _handleNotificationTap(
-    DocumentSnapshot notification, 
-    String type, 
+    DocumentSnapshot notification,
+    String type,
     String triggeredByName,
-    String? postId, 
-    String? commentId, 
-    String? friendRequestId
+    String? triggeredByUserId,
+    String? postId,
+    String? commentId,
+    String? friendRequestId,
   ) {
-    final data = notification.data() as Map<String, dynamic>;
-    
-    // Mark as read if not already read
-    if (!(data['isRead'] ?? false)) {
+    final data = (notification.data() as Map<String, dynamic>?) ?? {};
+
+    if (data['isRead'] != true) {
       _markAsRead(notification.id);
     }
 
-    // Navigate based on notification type
     switch (type) {
       case 'friend_request':
         _showFriendRequestDialog(friendRequestId, triggeredByName);
         break;
       case 'friend_request_accepted':
-        _showSuccessSnackBar('$triggeredByName accepted your friend request!');
+        if (triggeredByUserId != null && triggeredByUserId.isNotEmpty) {
+          context.push('/userProfile/$triggeredByUserId');
+        } else {
+          _showSuccessSnackBar('$triggeredByName accepted your friend request!');
+        }
         break;
       case 'like_post':
+      case 'like_comment':
       case 'comment_post':
-        if (postId != null) {
+      case 'comment_comment':
+      case 'mention':
+        if (postId != null && postId.isNotEmpty) {
           _navigateToPost(postId);
-        } else {
-          _showSuccessSnackBar('Notification: $type');
         }
         break;
       default:
-        _showSuccessSnackBar('Notification: $type');
+        if (postId != null && postId.isNotEmpty) {
+          _navigateToPost(postId);
+        }
     }
   }
 
@@ -388,24 +460,24 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   void _showFriendRequestDialog(String? friendRequestId, String userName) {
-    if (friendRequestId == null) {
+    if (friendRequestId == null || friendRequestId.isEmpty) {
       _navigateToFriendRequests();
       return;
     }
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Friend Request'),
-        content: Text('$userName sent you a friend request'),
+        content: Text('$userName sent you a friend request.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('Later'),
           ),
-          TextButton(
+          FilledButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(ctx);
               _navigateToFriendRequests();
             },
             child: const Text('View Requests'),
@@ -418,17 +490,19 @@ class _InboxScreenState extends State<InboxScreen> {
   Future<bool> _showDeleteConfirmation(String notificationId) async {
     final result = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Delete Notification'),
-        content: const Text('Are you sure you want to delete this notification?'),
+        content: const Text(
+          'Are you sure you want to delete this notification?',
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),
@@ -441,27 +515,28 @@ class _InboxScreenState extends State<InboxScreen> {
     return false;
   }
 
-  void _showNotificationOptions(String notificationId) {
+  void _showNotificationOptions(String notificationId, bool isRead) {
     showModalBottomSheet(
       context: context,
-      builder: (context) => SafeArea(
+      builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (!isRead)
+              ListTile(
+                leading: const Icon(Icons.mark_email_read),
+                title: const Text('Mark as read'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _markAsRead(notificationId);
+                },
+              ),
             ListTile(
-              leading: const Icon(Icons.delete),
-              title: const Text('Delete'),
+              leading: const Icon(Icons.delete, color: Colors.red),
+              title: const Text('Delete', style: TextStyle(color: Colors.red)),
               onTap: () {
-                Navigator.pop(context);
+                Navigator.pop(ctx);
                 _showDeleteConfirmation(notificationId);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.mark_email_read),
-              title: const Text('Mark as read'),
-              onTap: () {
-                Navigator.pop(context);
-                _markAsRead(notificationId);
               },
             ),
           ],
@@ -476,118 +551,107 @@ class _InboxScreenState extends State<InboxScreen> {
           .collection('notifications')
           .doc(notificationId)
           .update({'isRead': true});
-        
-      // The provider will automatically update via the stream
-    } catch (e) {
-      if (kDebugMode) {
-        print('Error marking notification as read: $e');
-      }
-    }
+    } catch (_) {}
   }
 
   Future<void> _markAllAsRead() async {
-  if (_currentUser == null) return;
+    final user = _currentUser;
+    if (user == null) return;
 
-  try {
-    final querySnapshot = await _firestore
-        .collection('notifications')
-        .where('targetUserId', isEqualTo: _currentUser.uid)
-        .where('isRead', isEqualTo: false)
-        .get();
-
-    if (querySnapshot.docs.isEmpty) {
-      if (mounted) {
-        _showSuccessSnackBar('All notifications are already read');
-      }
-      return;
-    }
-
-    final batch = _firestore.batch();
-    for (final doc in querySnapshot.docs) {
-      batch.update(doc.reference, {'isRead': true});
-    }
-    await batch.commit();
-
-    // Update user's notification count in Firestore
-    await _firestore
-        .collection('users')
-        .doc(_currentUser.uid)
-        .update({'unreadNotificationCount': 0});
-
-    // Check if widget is still mounted before using context
-    if (!mounted) return;
-    
-    // Update the provider
-    final notificationProvider = context.read<NotificationProvider>();
-    notificationProvider.markAllAsRead();
-    
-    _showSuccessSnackBar('All notifications marked as read');
-  } catch (e) {
-    if (mounted) {
-      _showErrorSnackBar('Failed to mark all as read: ${e.toString()}');
-    }
-  }
-}
-
-  Future<void> _clearAllNotifications() async {
-  if (_currentUser == null) return;
-
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Clear All Notifications'),
-      content: const Text('Are you sure you want to delete all notifications? This action cannot be undone.'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Clear All'),
-        ),
-      ],
-    ),
-  );
-
-  if (result == true) {
     try {
       final querySnapshot = await _firestore
           .collection('notifications')
-          .where('targetUserId', isEqualTo: _currentUser.uid)
+          .where('targetUserId', isEqualTo: user.uid)
+          .where('isRead', isEqualTo: false)
           .get();
+
+      if (querySnapshot.docs.isEmpty) {
+        if (mounted) {
+          _showSuccessSnackBar('All notifications are already read');
+        }
+        return;
+      }
 
       final batch = _firestore.batch();
       for (final doc in querySnapshot.docs) {
-        batch.delete(doc.reference);
+        batch.update(doc.reference, {'isRead': true});
       }
       await batch.commit();
 
-      // Check if widget is still mounted before using context
+      await _firestore.collection('users').doc(user.uid).set({
+        'unreadNotificationCount': 0,
+      }, SetOptions(merge: true));
+
       if (!mounted) return;
+      _syncNotificationProvider();
+      _showSuccessSnackBar('All notifications marked as read');
+    } catch (_) {
+      _showErrorSnackBar('Failed to mark all as read');
+    }
+  }
 
-      // Update the provider
-      final notificationProvider = context.read<NotificationProvider>();
-      notificationProvider.markAllAsRead();
+  Future<void> _clearAllNotifications() async {
+    final user = _currentUser;
+    if (user == null) return;
 
-      _showSuccessSnackBar('All notifications cleared');
-    } catch (e) {
-      if (mounted) {
-        _showErrorSnackBar('Failed to clear notifications: ${e.toString()}');
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear All Notifications'),
+        content: const Text(
+          'Are you sure you want to delete all notifications? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Clear All',
+              style: TextStyle(color: Colors.red),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (result == true) {
+      try {
+        final querySnapshot = await _firestore
+            .collection('notifications')
+            .where('targetUserId', isEqualTo: user.uid)
+            .get();
+
+        final docs = querySnapshot.docs;
+        for (int i = 0; i < docs.length; i += 400) {
+          final batch = _firestore.batch();
+          final end = (i + 400 < docs.length) ? i + 400 : docs.length;
+          for (int j = i; j < end; j++) {
+            batch.delete(docs[j].reference);
+          }
+          await batch.commit();
+        }
+
+        await _firestore.collection('users').doc(user.uid).set({
+          'unreadNotificationCount': 0,
+        }, SetOptions(merge: true));
+
+        if (!mounted) return;
+        _syncNotificationProvider();
+        _showSuccessSnackBar('All notifications cleared');
+      } catch (_) {
+        _showErrorSnackBar('Failed to clear notifications');
       }
     }
   }
-}
 
   Future<void> _deleteNotification(String notificationId) async {
     try {
-      await _firestore
-          .collection('notifications')
-          .doc(notificationId)
-          .delete();
-          
+      await _firestore.collection('notifications').doc(notificationId).delete();
       _showSuccessSnackBar('Notification deleted');
-    } catch (e) {
+    } catch (_) {
       _showErrorSnackBar('Failed to delete notification');
     }
   }
