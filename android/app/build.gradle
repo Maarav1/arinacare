@@ -1,7 +1,8 @@
 plugins {
     id "com.android.application"
-    id "kotlin-android"  // FIXED: Removed "apply plugin:" prefix
+    id "kotlin-android"
     id "com.google.gms.google-services"
+    id "com.google.firebase.crashlytics"
     id "dev.flutter.flutter-gradle-plugin"
 }
 
@@ -35,20 +36,20 @@ android {
     ndkVersion "29.0.13113456"
 
     compileOptions {
-    sourceCompatibility JavaVersion.VERSION_21  
-    targetCompatibility JavaVersion.VERSION_21  
-    coreLibraryDesugaringEnabled true
-}
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+        coreLibraryDesugaringEnabled true
+    }
 
     kotlinOptions {
-    jvmTarget = '21'  
-    languageVersion = '2.1'
-    apiVersion = '2.1'
-    freeCompilerArgs += [
-        '-Xjvm-default=all',
-        '-Xopt-in=kotlin.RequiresOptIn'
-    ]
-}
+        jvmTarget = '21'
+        languageVersion = '2.1'
+        apiVersion = '2.1'
+        freeCompilerArgs += [
+            '-Xjvm-default=all',
+            '-Xopt-in=kotlin.RequiresOptIn'
+        ]
+    }
 
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
@@ -65,25 +66,27 @@ android {
 
     signingConfigs {
         release {
-            keyAlias keystoreProperties['keyAlias']
-            keyPassword keystoreProperties['keyPassword']
-            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
-            storePassword keystoreProperties['storePassword']
+            if (keystorePropertiesFile.exists()) {
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+                storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+                storePassword keystoreProperties['storePassword']
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            signingConfig keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
             debuggable false
             minifyEnabled true
             shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+
             ndk {
                 debugSymbolLevel 'FULL'
             }
-            packagingOptions {
+            packaging {
                 jniLibs {
                     keepDebugSymbols += '**/*.so'
                 }
@@ -95,58 +98,52 @@ android {
     }
 }
 
-// Add this configuration block to resolve dependency conflicts
 configurations.all {
     resolutionStrategy {
-        // Force consistent versions and remove duplicates
+        eachDependency { details ->
+            if (details.requested.group == 'org.jetbrains.kotlin') {
+                details.useVersion '2.1.0'
+            }
+        }
         force 'com.google.android.play:app-update:2.1.0'
         force 'com.google.android.play:app-update-ktx:2.1.0'
         force 'com.google.android.play:review:2.0.2'
         force 'com.google.android.play:review-ktx:2.0.2'
         force 'com.google.android.play:core-common:2.0.4'
-        force "org.jetbrains.kotlin:kotlin-stdlib:1.9.0"        // CHANGED: 2.0.0 → 1.9.0
-        force "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0"   // CHANGED: 2.0.0 → 1.9.0
-        force "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0"   // CHANGED: 2.0.0 → 1.9.0
+        force 'com.android.billingclient:billing:8.0.0'
+        force 'com.android.billingclient:billing-ktx:8.0.0'
+        force 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.1.0'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.0'
+        force 'org.jetbrains.kotlin:kotlin-reflect:2.1.0'
     }
 }
 
-allprojects {
-    gradle.projectsEvaluated {
-        tasks.withType(JavaCompile) {
-            options.compilerArgs << "-Xlint:-options"
-        }
-    }
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs << "-Xlint:-options"
 }
 
 dependencies {
     implementation 'androidx.multidex:multidex:2.0.1'
     implementation 'androidx.window:window:1.5.0'
     implementation 'androidx.window:window-java:1.5.0'
-    implementation 'com.applovin:applovin-sdk:13.5.0'
-    implementation 'com.google.android.play:app-update:2.1.0'
-    implementation platform('com.google.firebase:firebase-bom:32.7.0')
-    implementation 'com.google.firebase:firebase-analytics'
-    implementation 'com.google.firebase:firebase-auth'
-    implementation 'com.google.firebase:firebase-firestore'
-    implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0"
-    implementation "org.jetbrains.kotlin:kotlin-reflect"  // ⭐ Let root handle version
-    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk8"  // ⭐ Let root handle version
-    implementation 'androidx.core:core-ktx:1.12.0'
-    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+    implementation 'androidx.core:core-ktx:1.15.0'
     implementation 'com.google.android.material:material:1.13.0'
-    implementation 'androidx.media:media:1.6.0'
-    implementation 'com.google.android.exoplayer:exoplayer:2.19.1'
-    implementation 'com.google.android.exoplayer:extension-mediasession:2.19.1'
-    implementation 'com.google.android.gms:play-services-ads:22.6.0'
-    // Force newer Google Play Billing Library
+    implementation 'androidx.media:media:1.7.0'
+
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+
+    implementation 'com.google.android.play:app-update:2.1.0'
+    implementation 'com.google.android.play:review:2.0.2'
+
+    // Google Play Billing 8.0.0 (Required by Google Play for updates)
     implementation 'com.android.billingclient:billing:8.0.0'
     implementation 'com.android.billingclient:billing-ktx:8.0.0'
-    
 
-    implementation 'com.google.android.play:review:2.0.2'
-    
+    implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3"
+    implementation "org.jetbrains.kotlin:kotlin-reflect:2.1.0"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.0"
 }
-
 
 flutter {
     source '../..'

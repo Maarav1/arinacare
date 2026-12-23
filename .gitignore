@@ -24,6 +24,12 @@ android/key.properties
 android/app/build/
 android/build/
 
+# Android Signing Keys & Secrets
+android/key.properties
+**/*.jks
+**/*.keystore
+.env
+
 
 my-release-key.jks
 keystore.properties

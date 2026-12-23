@@ -113,3 +113,9 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Android Signing Keys & Secrets
+android/key.properties
+**/*.jks
+**/*.keystore
+.env

@@ -1,14 +1,17 @@
-import 'package:flutter/material.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:pull_to_refresh/pull_to_refresh.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:shimmer/shimmer.dart';
-import 'package:http/http.dart' as http;
-import 'package:rss_dart/dart_rss.dart';
 import 'dart:async';
+
 import 'package:arina_cave/services/ad_service.dart';
 import 'package:arina_cave/widgets/ad_banner.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
+import 'package:pull_to_refresh/pull_to_refresh.dart';
+import 'package:rss_dart/dart_rss.dart';
+import 'package:shimmer/shimmer.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 class ArinaNewsScreen extends StatefulWidget {
   const ArinaNewsScreen({super.key});
@@ -23,48 +26,39 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   final RefreshController _refreshController = RefreshController();
   List<NewsArticle> _breakingNews = [];
   bool _isLoadingBreakingNews = true;
+  bool _hasBreakingError = false;
   int _articleViewCount = 0;
+  late NewsSource _selectedDailySource;
 
-  // Curated mobile-friendly news sources
   final List<NewsSource> _newsSources = [
     NewsSource(
       name: 'BBC News',
       url: 'https://www.bbc.com/news',
-      rssUrl: 'http://feeds.bbci.co.uk/news/rss.xml',
+      rssUrl: 'https://feeds.bbci.co.uk/news/rss.xml',
       icon: Icons.public,
       color: Colors.blue,
     ),
     NewsSource(
       name: 'Al Jazeera',
-      url: 'https://www.aljazeera.com/mobile',
+      url: 'https://www.aljazeera.com/news/',
       rssUrl: 'https://www.aljazeera.com/xml/rss/all.xml',
       icon: Icons.language,
       color: Colors.green,
     ),
-    // 1. France 24 English
-    // Excellent 24/7 coverage with a French/European perspective.
     NewsSource(
       name: 'France 24',
       url: 'https://www.france24.com/en/live',
       rssUrl: 'https://www.france24.com/en/rss',
-      icon: Icons.public, // Or a custom flag icon
+      icon: Icons.public,
       color: Colors.blueAccent,
     ),
-
-    // 2. NHK World-Japan
-    // The best source for Asian/Japanese news in English. Very reliable stream.
     NewsSource(
       name: 'NHK World',
       url: 'https://www3.nhk.or.jp/nhkworld/en/live/',
       rssUrl: 'https://www3.nhk.or.jp/nhkworld/en/news/list/index.xml',
-      icon: Icons.circle, // Resembles the Japanese rising sun
-      color:
-          Colors
-              .deepPurpleAccent, // NHK's brand color is often a distinct pink/red
+      icon: Icons.circle,
+      color: Colors.deepPurpleAccent,
     ),
-
-    // 3. Sky News (UK/International)
-    // British breaking news, distinct from the BBC.
     NewsSource(
       name: 'Sky News',
       url: 'https://news.sky.com/watch-live',
@@ -72,22 +66,19 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
       icon: Icons.cloud,
       color: Colors.blue,
     ),
-
-    // 4. CNA (Channel News Asia)
-    // Singapore-based English broadcaster; great for SE Asia business/news.
     NewsSource(
       name: 'CNA',
       url: 'https://www.channelnewsasia.com/watch',
       rssUrl:
           'https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml',
-      icon: Icons.trending_up, // Focuses heavily on business/markets
+      icon: Icons.trending_up,
       color: Colors.blue,
     ),
     NewsSource(
-      name: 'BBC',
-      url: 'https://stream.live.vc.bbcmedia.co.uk/bbc_radio_fourfm',
-      rssUrl: 'http://feeds.bbci.co.uk/news/rss.xml',
-      icon: Icons.live_tv,
+      name: 'BBC Africa',
+      url: 'https://www.bbc.com/news/world/africa',
+      rssUrl: 'https://feeds.bbci.co.uk/news/world/africa/rss.xml',
+      icon: Icons.public_outlined,
       color: Colors.brown,
     ),
     NewsSource(
@@ -107,7 +98,7 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
       isLocal: true,
     ),
     NewsSource(
-      name: 'Citizen TV',
+      name: 'Citizen Digital',
       url: 'https://citizen.digital',
       rssUrl: 'https://citizen.digital/rss',
       icon: Icons.tv,
@@ -119,10 +110,8 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   @override
   void initState() {
     super.initState();
+    _selectedDailySource = _newsSources.first;
     _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      setState(() {});
-    });
     _fetchBreakingNews();
   }
 
@@ -134,6 +123,7 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   }
 
   void _showInterstitialIfNeeded() {
+    if (kIsWeb) return;
     _articleViewCount++;
     if (_articleViewCount % 5 == 0) {
       AdService.instance.showInterstitialAd();
@@ -141,75 +131,70 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   }
 
   Future<void> _fetchBreakingNews() async {
-    setState(() {
-      _isLoadingBreakingNews = true;
-    });
+    if (mounted) {
+      setState(() {
+        _isLoadingBreakingNews = true;
+        _hasBreakingError = false;
+      });
+    }
 
     try {
-      // This will now get REAL news from BBC RSS
       final articles = await _fetchRealNewsFromRss();
+      if (!mounted) return;
       setState(() {
         _breakingNews = articles;
+        _hasBreakingError = articles.isEmpty;
         _isLoadingBreakingNews = false;
       });
-    } catch (e) {
-      debugPrint('Error fetching news: $e');
-      // Fallback to mock data
+    } catch (_) {
+      if (!mounted) return;
       setState(() {
-        _breakingNews = _getMockNews();
+        _breakingNews = [];
+        _hasBreakingError = true;
         _isLoadingBreakingNews = false;
       });
     }
   }
 
   Future<List<NewsArticle>> _fetchRealNewsFromRss() async {
-    try {
-      // Primary source: BBC RSS (always free, no API key)
-      final response = await http.get(
-        Uri.parse('http://feeds.bbci.co.uk/news/rss.xml'),
-      );
+    final feeds = [
+      ('https://feeds.bbci.co.uk/news/rss.xml', 'BBC News'),
+      ('https://www.aljazeera.com/xml/rss/all.xml', 'Al Jazeera'),
+      ('https://feeds.skynews.com/feeds/rss/world.xml', 'Sky News'),
+    ];
 
-      if (response.statusCode == 200) {
-        return _parseRssFeedWithPackage(response.body, 'BBC News');
-      }
-    } catch (e) {
-      debugPrint('BBC RSS failed: $e');
+    for (final (feedUrl, sourceName) in feeds) {
+      try {
+        final response = await http
+            .get(Uri.parse(feedUrl))
+            .timeout(const Duration(seconds: 12));
+
+        if (response.statusCode == 200 && response.body.isNotEmpty) {
+          final parsed = _parseRssFeedWithPackage(response.body, sourceName);
+          if (parsed.isNotEmpty) {
+            return parsed;
+          }
+        }
+      } catch (_) {}
     }
 
-    // Fallback to Reuters
-    try {
-      final response = await http.get(
-        Uri.parse('http://feeds.reuters.com/reuters/topNews'),
-      );
-
-      if (response.statusCode == 200) {
-        return _parseRssFeedWithPackage(response.body, 'Reuters');
-      }
-    } catch (e) {
-      debugPrint('Reuters RSS failed: $e');
-    }
-
-    // Final fallback: mock data
-    return _getMockNews();
+    return [];
   }
 
   List<NewsArticle> _parseRssFeedWithPackage(String xml, String sourceName) {
     final articles = <NewsArticle>[];
 
     try {
-      // Use the rss_dart package to parse the XML properly
       final channel = RssFeed.parse(xml);
 
-      for (var item in channel.items.take(15)) {
+      for (final item in channel.items.take(20)) {
         String? imageUrl;
 
-        // Try to extract image from different possible fields
         if (item.media != null && item.media!.contents.isNotEmpty) {
           imageUrl = item.media!.contents.first.url;
         } else if (item.enclosure != null) {
           imageUrl = item.enclosure!.url;
         } else if (item.description != null) {
-          // Try to extract image from HTML description
           final imgMatch = RegExp(
             r'<img[^>]+src="([^"]+)"',
           ).firstMatch(item.description!);
@@ -218,31 +203,38 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
           }
         }
 
-        final title = item.title?.trim() ?? 'No title';
+        final title = _cleanHtml(item.title ?? '').trim();
+        if (title.isEmpty) continue;
+
         final description = _cleanHtml(item.description ?? '');
-        final link = item.link?.trim() ?? 'https://www.example.com';
+        final link = item.link?.trim() ?? '';
         final pubDate =
             item.pubDate?.trim() ?? DateTime.now().toIso8601String();
 
         articles.add(
           NewsArticle(
-            title: title.length > 100 ? '${title.substring(0, 100)}...' : title,
-            description:
-                description.length > 150
-                    ? '${description.substring(0, 150)}...'
-                    : description,
+            title: title.length > 110 ? '${title.substring(0, 110)}...' : title,
+            description: description.length > 160
+                ? '${description.substring(0, 160)}...'
+                : description,
             url: link,
-            imageUrl: imageUrl ?? _getRandomNewsImage(),
+            imageUrl: _isValidHttpUrl(imageUrl) ? imageUrl! : '',
             source: sourceName,
             publishedAt: pubDate,
           ),
         );
       }
-    } catch (e) {
-      debugPrint('RSS parse error for $sourceName: $e');
-    }
+    } catch (_) {}
 
-    return articles.isNotEmpty ? articles : _getMockNews();
+    return articles;
+  }
+
+  bool _isValidHttpUrl(String? url) {
+    if (url == null || url.trim().isEmpty) return false;
+    final uri = Uri.tryParse(url.trim());
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
   }
 
   String _cleanHtml(String html) {
@@ -253,73 +245,8 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
         .trim();
-  }
-
-  String _getRandomNewsImage() {
-    final images = [
-      'https://images.unsplash.com/photo-1588681664899-f142ff2dc9b1?w=800', // News
-      'https://images.unsplash.com/photo-1518837695005-2083093ee35b?w=800', // Tech
-      'https://images.unsplash.com/photo-1592210454359-9043f067919b?w=800', // Weather
-      'https://images.unsplash.com/photo-1551650975-87deedd944c3?w=800', // Business
-      'https://images.unsplash.com/photo-1466611653911-95081537e5b7?w=800', // Science
-    ];
-    return images[DateTime.now().millisecondsSinceEpoch % images.length];
-  }
-
-  List<NewsArticle> _getMockNews() {
-    return [
-      NewsArticle(
-        title: 'Breaking: Major Tech Conference Announcement',
-        description: 'New innovations revealed at annual tech summit',
-        url: 'https://www.bbc.com/news/technology',
-        imageUrl:
-            'https://images.unsplash.com/photo-1518837695005-2083093ee35b?w=800',
-        source: 'Tech News',
-        publishedAt: DateTime.now().toIso8601String(),
-      ),
-      NewsArticle(
-        title: 'Emergency Weather Alert',
-        description: 'Severe weather conditions expected in multiple regions',
-        url: 'https://www.bbc.com/news/world',
-        imageUrl:
-            'https://images.unsplash.com/photo-1592210454359-9043f067919b?w=800',
-        source: 'Weather Channel',
-        publishedAt:
-            DateTime.now().subtract(const Duration(hours: 1)).toIso8601String(),
-      ),
-      NewsArticle(
-        title: 'Flutter 3.0 Released with Major Updates',
-        description:
-            'Google announces new features for cross-platform development',
-        url: 'https://www.bbc.com/news/technology',
-        imageUrl:
-            'https://images.unsplash.com/photo-1551650975-87deedd944c3?w=800',
-        source: 'BBC Technology',
-        publishedAt:
-            DateTime.now().subtract(const Duration(hours: 2)).toIso8601String(),
-      ),
-      NewsArticle(
-        title: 'Sustainable Energy Breakthrough',
-        description: 'New solar panel technology achieves record efficiency',
-        url: 'https://www.bbc.com/news/science',
-        imageUrl:
-            'https://images.unsplash.com/photo-1466611653911-95081537e5b7?w=800',
-        source: 'Science Daily',
-        publishedAt:
-            DateTime.now().subtract(const Duration(hours: 3)).toIso8601String(),
-      ),
-      NewsArticle(
-        title: 'Global Markets Show Recovery Signs',
-        description: 'Stock markets worldwide show positive momentum',
-        url: 'https://www.bbc.com/news/business',
-        imageUrl:
-            'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?w=800',
-        source: 'BBC Business',
-        publishedAt:
-            DateTime.now().subtract(const Duration(hours: 4)).toIso8601String(),
-      ),
-    ];
   }
 
   @override
@@ -332,7 +259,6 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
         ),
         bottom: TabBar(
           controller: _tabController,
-          indicatorColor: Colors.white,
           tabs: const [
             Tab(icon: Icon(Icons.today), text: 'Daily'),
             Tab(icon: Icon(Icons.new_releases), text: 'Breaking'),
@@ -340,73 +266,117 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
           ],
         ),
       ),
-      body: Column(
-        children: [
-          // MAIN CONTENT AREA - Takes most of the space
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 820),
+            child: Column(
               children: [
-                // TAB 1: Daily News WebView
-                _buildDailyNewsTab(),
-
-                // TAB 2: Breaking News
-                _buildBreakingNewsTab(),
-
-                // TAB 3: All News Sources
-                _buildSourcesTab(),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildDailyNewsTab(),
+                      _buildBreakingNewsTab(),
+                      _buildSourcesTab(),
+                    ],
+                  ),
+                ),
+                if (!kIsWeb) const AdBanner(),
               ],
             ),
           ),
-
-          const AdBanner(),
-        ],
+        ),
       ),
     );
   }
 
-  // TAB 1: Daily News (Embedded WebView)
+  // TAB 1: Daily News (Embedded WebView on Mobile, Web launcher on Web)
   Widget _buildDailyNewsTab() {
     return Column(
       children: [
-        // Source selector
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
             children: [
               Icon(Icons.source, size: 18, color: Colors.grey.shade600),
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButton<NewsSource>(
-                  value: _newsSources[0],
+                  value: _selectedDailySource,
                   isExpanded: true,
-                  underline: const SizedBox(),
-                  items:
-                      _newsSources.map((source) {
-                        return DropdownMenuItem<NewsSource>(
-                          value: source,
-                          child: Text(
-                            source.name,
-                            style: TextStyle(
-                              color: source.isLocal ? Colors.green : null,
-                              fontWeight:
-                                  source.isLocal ? FontWeight.bold : null,
-                            ),
-                          ),
-                        );
-                      }).toList(),
+                  underline: const SizedBox.shrink(),
+                  items: _newsSources.map((source) {
+                    return DropdownMenuItem<NewsSource>(
+                      value: source,
+                      child: Text(
+                        source.name,
+                        style: TextStyle(
+                          color: source.isLocal ? Colors.green.shade700 : null,
+                          fontWeight: source.isLocal ? FontWeight.bold : null,
+                        ),
+                      ),
+                    );
+                  }).toList(),
                   onChanged: (source) {
                     if (source != null) {
-                      _openNewsSource(source);
+                      setState(() => _selectedDailySource = source);
                     }
                   },
                 ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.open_in_new, size: 20),
+                tooltip: 'Open full screen',
+                onPressed: () => _openNewsSource(_selectedDailySource),
               ),
             ],
           ),
         ),
         const Divider(height: 1),
-        Expanded(child: WebViewScreen(source: _newsSources[0])),
+        Expanded(
+          child: kIsWeb
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _selectedDailySource.icon,
+                          size: 64,
+                          color: _selectedDailySource.color,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _selectedDailySource.name,
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Open ${_selectedDailySource.name} directly in your browser.',
+                          style: TextStyle(color: Colors.grey.shade600),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 20),
+                        FilledButton.icon(
+                          onPressed: () => _launchURL(_selectedDailySource.url),
+                          icon: const Icon(Icons.open_in_new),
+                          label: Text('Open ${_selectedDailySource.name}'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : WebViewScreen(
+                  key: ValueKey(_selectedDailySource.url),
+                  source: _selectedDailySource,
+                  embedded: true,
+                ),
+        ),
       ],
     );
   }
@@ -423,13 +393,12 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
         _refreshController.refreshCompleted();
       },
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         children: [
-          // Breaking News Header
           Card(
             color: Colors.red.shade50,
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Row(
                 children: [
                   Icon(Icons.new_releases, color: Colors.red.shade700),
@@ -441,41 +410,39 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
                         Text(
                           'Live Breaking News',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 17,
                             fontWeight: FontWeight.bold,
                             color: Colors.red.shade800,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Updated every 15 minutes from trusted sources',
+                          'Latest headlines from trusted broadcasters',
                           style: TextStyle(
                             fontSize: 12,
-                            color: Colors.grey.shade600,
+                            color: Colors.grey.shade700,
                           ),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    onPressed: () => _showBreakingNewsInfo(),
+                    onPressed: _showBreakingNewsInfo,
                     icon: Icon(Icons.info_outline, color: Colors.blue.shade700),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
-
-          // Breaking News List
+          const SizedBox(height: 14),
           if (_isLoadingBreakingNews)
             _buildNewsShimmer()
-          else if (_breakingNews.isEmpty)
+          else if (_hasBreakingError || _breakingNews.isEmpty)
             _buildNewsFallback()
           else
             ..._breakingNews.asMap().entries.map(
-              (entry) => _buildNewsArticleCard(entry.value, entry.key == 0),
-            ),
+                  (entry) => _buildNewsArticleCard(entry.value, entry.key == 0),
+                ),
         ],
       ),
     );
@@ -492,24 +459,30 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
             'Curated News Sources',
             style: Theme.of(context).textTheme.titleLarge,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
-            'Tap any source to open in full-screen WebView',
+            kIsWeb
+                ? 'Tap any source to open in a new tab'
+                : 'Tap any source to open in full-screen reader',
             style: TextStyle(color: Colors.grey.shade600),
           ),
           const SizedBox(height: 16),
           Expanded(
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 1.2,
-              ),
-              itemCount: _newsSources.length,
-              itemBuilder: (context, index) {
-                final source = _newsSources[index];
-                return _buildSourceCard(source);
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth > 600 ? 3 : 2;
+                return GridView.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    childAspectRatio: 1.2,
+                  ),
+                  itemCount: _newsSources.length,
+                  itemBuilder: (context, index) {
+                    return _buildSourceCard(_newsSources[index]);
+                  },
+                );
               },
             ),
           ),
@@ -521,11 +494,12 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   Widget _buildSourceCard(NewsSource source) {
     return Card(
       elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
         onTap: () => _openNewsSource(source),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -533,12 +507,12 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: source.color.withValues(),
+                  color: source.color.withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(source.icon, color: source.color, size: 28),
+                child: Icon(source.icon, color: source.color, size: 26),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 source.name,
                 style: const TextStyle(
@@ -546,6 +520,8 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
                   fontSize: 14,
                 ),
                 textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
               if (source.isLocal) ...[
                 const SizedBox(height: 4),
@@ -628,33 +604,40 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   }
 
   Widget _buildNewsFallback() {
-    return Column(
-      children: [
-        Icon(Icons.wifi_off, size: 64, color: Colors.grey.shade400),
-        const SizedBox(height: 16),
-        const Text(
-          'Could not load breaking news',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Check your internet connection',
-          style: TextStyle(color: Colors.grey.shade600),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: () => _fetchBreakingNews(),
-          icon: const Icon(Icons.refresh),
-          label: const Text('Try Again'),
-        ),
-        const SizedBox(height: 20),
-        const Text(
-          'Quick News Links:',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 8),
-        _buildQuickNewsLinks(),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      child: Column(
+        children: [
+          Icon(Icons.wifi_off, size: 64, color: Colors.grey.shade400),
+          const SizedBox(height: 16),
+          const Text(
+            'Could not load breaking news',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Check your internet connection or try a quick link below',
+            style: TextStyle(color: Colors.grey.shade600),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _fetchBreakingNews,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Try Again'),
+          ),
+          const SizedBox(height: 24),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Quick News Links:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _buildQuickNewsLinks(),
+        ],
+      ),
     );
   }
 
@@ -668,13 +651,13 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
         ),
         ListTile(
           leading: const Icon(Icons.open_in_new, size: 20),
-          title: const Text('Reuters Top News'),
-          onTap: () => _launchURL('https://www.reuters.com/world/'),
+          title: const Text('Al Jazeera Latest'),
+          onTap: () => _launchURL('https://www.aljazeera.com/news/'),
         ),
         ListTile(
           leading: const Icon(Icons.open_in_new, size: 20),
-          title: const Text('Al Jazeera Latest'),
-          onTap: () => _launchURL('https://www.aljazeera.com/latest-news/'),
+          title: const Text('Nation Africa Kenya'),
+          onTap: () => _launchURL('https://nation.africa/kenya'),
         ),
       ],
     );
@@ -682,9 +665,10 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
 
   Widget _buildNewsArticleCard(NewsArticle article, bool isTop) {
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      elevation: isTop ? 3 : 1,
+      margin: const EdgeInsets.only(bottom: 10),
+      elevation: isTop ? 2 : 1,
       color: isTop ? Colors.red.shade50 : null,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
         onTap: () => _openArticle(article),
         borderRadius: BorderRadius.circular(12),
@@ -694,27 +678,24 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 80,
-                height: 80,
+                width: 84,
+                height: 84,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(8),
                   color: Colors.grey.shade200,
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child:
-                      article.imageUrl.isNotEmpty
-                          ? CachedNetworkImage(
-                            imageUrl: article.imageUrl,
-                            fit: BoxFit.cover,
-                            placeholder:
-                                (context, url) =>
-                                    Container(color: Colors.grey.shade200),
-                            errorWidget:
-                                (context, url, error) =>
-                                    _buildPlaceholderIcon(),
-                          )
-                          : _buildPlaceholderIcon(),
+                  child: article.imageUrl.isNotEmpty
+                      ? CachedNetworkImage(
+                          imageUrl: article.imageUrl,
+                          fit: BoxFit.cover,
+                          placeholder: (context, url) =>
+                              Container(color: Colors.grey.shade200),
+                          errorWidget: (context, url, error) =>
+                              _buildPlaceholderIcon(),
+                        )
+                      : _buildPlaceholderIcon(),
                 ),
               ),
               const SizedBox(width: 12),
@@ -724,6 +705,7 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
                   children: [
                     if (isTop)
                       Container(
+                        margin: const EdgeInsets.only(bottom: 4),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 2,
@@ -741,44 +723,47 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
                           ),
                         ),
                       ),
-                    if (isTop) const SizedBox(height: 4),
                     Text(
                       article.title,
                       style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: isTop ? FontWeight.bold : FontWeight.w500,
-                        color: isTop ? Colors.red.shade800 : null,
+                        fontSize: 14.5,
+                        fontWeight: isTop ? FontWeight.bold : FontWeight.w600,
+                        color: isTop ? Colors.red.shade900 : null,
                       ),
-                      maxLines: 3,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _formatArticleDate(article.publishedAt),
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Colors.grey.shade600,
-                      ),
                     ),
                     const SizedBox(height: 4),
                     if (article.description.isNotEmpty)
                       Text(
                         article.description,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: Colors.grey.shade700,
                         ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                    const SizedBox(height: 4),
-                    Text(
-                      article.source,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Colors.blue.shade700,
-                        fontWeight: FontWeight.w500,
-                      ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Text(
+                          article.source,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.blue.shade700,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '• ${_formatArticleDate(article.publishedAt)}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -799,6 +784,10 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
 
   void _openNewsSource(NewsSource source) {
     _showInterstitialIfNeeded();
+    if (kIsWeb) {
+      _launchURL(source.url);
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => WebViewScreen(source: source)),
@@ -807,7 +796,7 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
 
   void _openArticle(NewsArticle article) {
     _showInterstitialIfNeeded();
-    if (article.url.isNotEmpty) {
+    if (_isValidHttpUrl(article.url)) {
       _launchURL(article.url);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -818,89 +807,108 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
 
   Future<void> _launchURL(String url) async {
     try {
-      final uri = Uri.parse(url);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        throw 'Could not launch $url';
+      final uri = Uri.tryParse(url);
+      if (uri == null) throw 'Invalid URL';
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        throw 'No app available to open link';
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Could not open: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open article link')),
+        );
       }
     }
   }
 
-  String _formatArticleDate(String dateString) {
-    try {
-      final date = DateTime.parse(dateString);
-      final now = DateTime.now();
-      final difference = now.difference(date);
+  DateTime? _parseRssDate(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
 
-      if (difference.inMinutes < 60) {
-        return '${difference.inMinutes}m ago';
-      } else if (difference.inHours < 24) {
-        return '${difference.inHours}h ago';
-      } else if (difference.inDays < 7) {
-        return '${difference.inDays}d ago';
-      } else {
-        return '${date.day}/${date.month}/${date.year}';
-      }
-    } catch (e) {
-      return 'Recently';
+    final iso = DateTime.tryParse(trimmed);
+    if (iso != null) return iso;
+
+    // Parse standard RSS RFC-1123 dates (e.g. "Wed, 23 Dec 2026 08:30:00 GMT")
+    final formats = [
+      'EEE, dd MMM yyyy HH:mm:ss',
+      'dd MMM yyyy HH:mm:ss',
+      'EEE, d MMM yyyy HH:mm:ss',
+    ];
+    final cleaned =
+        trimmed.replaceAll(RegExp(r'\s+(GMT|UTC|[+-]\d{4})$'), '').trim();
+
+    for (final fmt in formats) {
+      try {
+        return DateFormat(fmt, 'en_US').parseUtc(cleaned).toLocal();
+      } catch (_) {}
     }
+    return null;
+  }
+
+  String _formatArticleDate(String dateString) {
+    final date = _parseRssDate(dateString);
+    if (date == null) return 'Recently';
+
+    final difference = DateTime.now().difference(date);
+    if (difference.inMinutes < 1) return 'Just now';
+    if (difference.inMinutes < 60) return '${difference.inMinutes}m ago';
+    if (difference.inHours < 24) return '${difference.inHours}h ago';
+    if (difference.inDays < 7) return '${difference.inDays}d ago';
+    return DateFormat('MMM d, y').format(date);
   }
 
   void _showBreakingNewsInfo() {
     showModalBottomSheet(
       context: context,
-      builder: (context) {
-        return Container(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Breaking News Info',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'We fetch breaking news from trusted sources. '
-                'All news is loaded directly from source websites - '
-                'we don\'t store or modify any content.',
-                style: TextStyle(color: Colors.grey),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Features:',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              _buildFeatureItem(
-                Icons.refresh,
-                'Pull to refresh for latest news',
-              ),
-              _buildFeatureItem(
-                Icons.open_in_new,
-                'Tap any article to read full story',
-              ),
-              _buildFeatureItem(
-                Icons.web,
-                'WebView integration for full browsing',
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Got it'),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Breaking News Info',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                const Text(
+                  'We fetch breaking news headlines directly from trusted public RSS feeds without altering publisher content.',
+                  style: TextStyle(color: Colors.grey),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Features:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                _buildFeatureItem(
+                  Icons.refresh,
+                  'Pull to refresh for latest news',
+                ),
+                _buildFeatureItem(
+                  Icons.open_in_new,
+                  'Tap any article to read full story',
+                ),
+                _buildFeatureItem(
+                  Icons.web,
+                  'Built-in reader for supported news sites',
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(sheetCtx),
+                    child: const Text('Got it'),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -921,95 +929,182 @@ class _ArinaNewsScreenState extends State<ArinaNewsScreen>
   }
 }
 
-// WebView Screen for individual news sources
 class WebViewScreen extends StatefulWidget {
   final NewsSource source;
+  final bool embedded;
 
-  const WebViewScreen({super.key, required this.source});
+  const WebViewScreen({
+    super.key,
+    required this.source,
+    this.embedded = false,
+  });
 
   @override
   State<WebViewScreen> createState() => _WebViewScreenState();
 }
 
 class _WebViewScreenState extends State<WebViewScreen> {
-  late WebViewController _controller;
+  WebViewController? _controller;
   bool _isLoading = true;
+  bool _hasError = false;
 
   @override
   void initState() {
     super.initState();
-    _controller =
-        WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setNavigationDelegate(
-            NavigationDelegate(
-              onPageStarted: (String url) {
-                setState(() => _isLoading = true);
-              },
-              onPageFinished: (String url) {
-                setState(() => _isLoading = false);
-              },
-              onWebResourceError: (WebResourceError error) {
-                debugPrint('WebView error: ${error.description}');
-                setState(() => _isLoading = false);
-              },
-            ),
-          )
-          ..loadRequest(Uri.parse(widget.source.url));
+    _initController();
   }
 
-  @override
-  void dispose() {
-    super.dispose();
+  void _initController() {
+    if (kIsWeb) {
+      _isLoading = false;
+      return;
+    }
+
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(Colors.white)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (String url) {
+            if (!mounted) return;
+            setState(() {
+              _isLoading = true;
+              _hasError = false;
+            });
+          },
+          onPageFinished: (String url) {
+            if (!mounted) return;
+            setState(() => _isLoading = false);
+          },
+          onWebResourceError: (WebResourceError error) {
+            if (!mounted) return;
+            if (error.isForMainFrame ?? true) {
+              setState(() {
+                _isLoading = false;
+                _hasError = true;
+              });
+            }
+          },
+          onNavigationRequest: (NavigationRequest request) {
+            final lower = request.url.toLowerCase();
+            if (lower.startsWith('mailto:') ||
+                lower.startsWith('tel:') ||
+                lower.startsWith('sms:') ||
+                lower.startsWith('whatsapp:') ||
+                lower.startsWith('intent:')) {
+              final extUri = Uri.tryParse(request.url);
+              if (extUri != null) {
+                launchUrl(extUri, mode: LaunchMode.externalApplication);
+              }
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(widget.source.url));
+  }
+
+  Widget _buildWebViewContent() {
+    if (_controller == null) {
+      return const Center(child: Text('WebView is unavailable on Web.'));
+    }
+
+    return Stack(
+      children: [
+        WebViewWidget(controller: _controller!),
+        if (_hasError)
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.wifi_off, size: 56, color: Colors.grey),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Could not load ${widget.source.name}',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () {
+                      setState(() => _hasError = false);
+                      _controller?.reload();
+                    },
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (_isLoading)
+          Container(
+            color: Colors.white,
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(color: widget.source.color),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Loading ${widget.source.name}...',
+                    style: TextStyle(color: widget.source.color),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.source.name),
-        backgroundColor: widget.source.color,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: () => _controller.reload(),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: Stack(
-              children: [
-                WebViewWidget(controller: _controller),
-                if (_isLoading)
-                  Container(
-                    color: Colors.white,
-                    child: Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircularProgressIndicator(color: widget.source.color),
-                          const SizedBox(height: 16),
-                          Text(
-                            'Loading ${widget.source.name}...',
-                            style: TextStyle(color: widget.source.color),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
+    if (widget.embedded) {
+      return _buildWebViewContent();
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        if (_controller != null && await _controller!.canGoBack()) {
+          await _controller!.goBack();
+        } else if (context.mounted) {
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.source.name),
+          backgroundColor: widget.source.color,
+          foregroundColor: Colors.white,
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              onPressed: () => _controller?.reload(),
             ),
+          ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(child: _buildWebViewContent()),
+              const AdBanner(),
+            ],
           ),
-          const AdBanner(),
-        ],
+        ),
       ),
     );
   }
 }
 
-// Model Classes
 class NewsSource {
   final String name;
   final String url;
