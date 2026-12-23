@@ -14,6 +14,22 @@
       },
       "oauth_client": [
         {
+          "client_id": "162639628951-64p6pfblc40vf0jbkuegf9ffui91tpls.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.arina.cav",
+            "certificate_hash": "eb7009218141453da9183fec70fada09b0a09ccd"
+          }
+        },
+        {
+          "client_id": "162639628951-alvaprd5s468v1qng3675h3qpahg9t0e.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.arina.cav",
+            "certificate_hash": "0f7afcd166f55058cbd64d9add9fdb831fb8f4cd"
+          }
+        },
+        {
           "client_id": "162639628951-0vudfoi1kvhneqh8k7ntvnu5le9o1gaq.apps.googleusercontent.com",
           "client_type": 3
         }

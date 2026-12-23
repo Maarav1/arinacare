@@ -1,33 +1,14 @@
-buildscript {
-    ext.kotlin_version = '2.1.0'
-    repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-    }
-
-    dependencies {
-        // Android Gradle Plugin compatible with modern Gradle releases
-        classpath 'com.android.tools.build:gradle:8.3.2'
-        // Kotlin Gradle Plugin matching forced 2.1.0 runtime
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
-        // Google Services Gradle Plugin for Firebase
-        classpath 'com.google.gms:google-services:4.4.2'
-        // Firebase Crashlytics Gradle Plugin
-        classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.2'
-    }
-}
-
 allprojects {
     repositories {
         google()
         mavenCentral()
         gradlePluginPortal()
+        maven { url "https://maven.google.com" }
+        maven { url "https://dl.google.com/dl/android/maven2/" }
         maven { url "https://artifacts.applovin.com/android" }
         maven { url "https://repo.maven.apache.org/maven2" }
     }
 
-    // Dependency Resolution Strategy to align all Kotlin components to 2.1.0
     configurations.all {
         resolutionStrategy {
             eachDependency { details ->
@@ -35,7 +16,6 @@ allprojects {
                     details.useVersion '2.1.0'
                 }
             }
-            // Explicitly force valid, published Kotlin 2.1.0 artifacts
             force(
                 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0',
                 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.1.0',
@@ -47,18 +27,16 @@ allprojects {
     }
 }
 
-// Redirect all build artifacts to Flutter's expected build root
+// Redirect build artifacts to Flutter's expected build root
 rootProject.buildDir = '../build'
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 
-// Ensure plugins evaluate with the app module
 subprojects {
     project.evaluationDependsOn(':app')
 }
 
-// Root clean task to wipe previous compilation output
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
