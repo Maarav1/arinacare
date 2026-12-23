@@ -1,4 +1,4 @@
-package com.arina.arina_cave
+package com.arina_cav
 
 import io.flutter.embedding.android.FlutterActivity
 
