@@ -11,7 +11,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
+
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
@@ -5131,6 +5131,7 @@ class ChatBubbleWithThinking extends StatefulWidget {
 class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
   bool _isThinkingExpanded = false;
   bool _userExpanded = false;
+  bool _isReporting = false;
 
   String _formatThinkingTime(Duration duration) {
     if (duration.inSeconds < 1) return '${duration.inMilliseconds}ms';
@@ -5902,7 +5903,7 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
           ),
           if (widget.showReportButton)
             InkWell(
-              onTap: _reportMessage,
+              onTap: _isReporting ? null : _reportMessage,
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -5936,12 +5937,11 @@ class _ChatBubbleWithThinkingState extends State<ChatBubbleWithThinking> {
     );
   }
 
-  void _reportMessage() async {
-    final String body = '''
-Hello Denis,
+  Future<void> _reportMessage() async {
+    if (_isReporting) return;
+    setState(() => _isReporting = true);
 
-I would like to report an AI response.
-
+    final String reportBody = '''
 --- PROMPT ---
 ${widget.originalPrompt ?? "Prompt not captured"}
 
@@ -5953,36 +5953,58 @@ Model: ${widget.modelName}
 Time: ${widget.message.timestamp.toIso8601String()}
 ''';
 
-    final Uri emailLaunchUri = Uri(
-      scheme: 'mailto',
-      path: 'denismarav@gmail.com',
-      query: _encodeQueryParameters(<String, String>{
-        'subject': 'AI Response Report',
-        'body': body,
-      }),
-    );
+    try {
+      final response = await http
+          .post(
+            Uri.parse('https://api.emailjs.com/api/v1.0/email/send'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'service_id': 'service_guyffdy',
+              'template_id': 'template_bkpreuo',
+              'user_id': 'j8-N6ONzNgp_ZSdOV',
+              'template_params': {
+                'to_email': 'denismarav@gmail.com',
+                'from_name': 'ArinaCave AI Report',
+                'reply_to': 'noreply@arinacave.app',
+                'category': 'AI Response Report (${widget.modelName})',
+                'user_id': widget.message.timestamp.toIso8601String(),
+                'message': reportBody,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
-    if (await canLaunchUrl(emailLaunchUri)) {
-      await launchUrl(emailLaunchUri);
-    } else {
-      if (mounted) {
+      if (!mounted) return;
+
+      if (response.statusCode == 200) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Could not open email app.'),
+            content: Text('Report sent. Thank you for your feedback!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not send report. Please try again.'),
             backgroundColor: Colors.red,
           ),
         );
       }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Network error while sending report.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isReporting = false);
+      }
     }
-  }
-
-  String? _encodeQueryParameters(Map<String, String> params) {
-    return params.entries
-        .map(
-          (MapEntry<String, String> e) =>
-              '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}',
-        )
-        .join('&');
   }
 
   Widget _buildUserCollapsibleText(String text) {

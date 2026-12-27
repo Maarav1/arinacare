@@ -26,6 +26,7 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:arina_cave/screens/settings_screen.dart';
+import 'package:arina_cave/screens/help_support_screen.dart';
 import 'package:go_router/go_router.dart';
 
 class _GoRouterRefreshStream extends ChangeNotifier {
@@ -462,6 +463,19 @@ class AppRouter {
             context: context,
             state: state,
             child: const MenuScreen(),
+          );
+        },
+        redirect: _routeGuard,
+      ),
+      GoRoute(
+        path: '/help-support',
+        name: 'help-support',
+        pageBuilder: (context, state) {
+          _logScreenView('help_support');
+          return buildPageWithDefaultTransition(
+            context: context,
+            state: state,
+            child: const HelpSupportScreen(),
           );
         },
         redirect: _routeGuard,

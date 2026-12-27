@@ -23,7 +23,10 @@ class AdService {
   bool _isInterstitialLoading = false;
   Timer? _intervalTimer;
   DateTime? _lastInterstitialShown;
-  static const Duration _minCooldown = Duration(seconds: 60);
+  int _sharedActionCount = 0;
+
+  // Show at most one interstitial every 5 minutes
+  static const Duration _minCooldown = Duration(minutes: 5);
 
   VoidCallback? onInterstitialReady;
 
@@ -86,6 +89,16 @@ class AdService {
     );
   }
 
+  bool _canShowNow() {
+    if (!_isSupportedMobilePlatform) return false;
+    final now = DateTime.now();
+    if (_lastInterstitialShown != null &&
+        now.difference(_lastInterstitialShown!) < _minCooldown) {
+      return false;
+    }
+    return true;
+  }
+
   void showInterstitialAd() {
     if (!_isSupportedMobilePlatform) return;
 
@@ -95,14 +108,10 @@ class AdService {
       return;
     }
 
-    final now = DateTime.now();
-    if (_lastInterstitialShown != null &&
-        now.difference(_lastInterstitialShown!) < _minCooldown) {
-      return;
-    }
+    if (!_canShowNow()) return;
 
     _interstitialAd = null;
-    _lastInterstitialShown = now;
+    _lastInterstitialShown = DateTime.now();
 
     try {
       ad.show();
@@ -125,15 +134,13 @@ class AdService {
       return;
     }
 
-    final now = DateTime.now();
-    if (_lastInterstitialShown != null &&
-        now.difference(_lastInterstitialShown!) < _minCooldown) {
+    if (!_canShowNow()) {
       onComplete();
       return;
     }
 
     _interstitialAd = null;
-    _lastInterstitialShown = now;
+    _lastInterstitialShown = DateTime.now();
 
     bool completed = false;
     void finishOnce() {
@@ -164,6 +171,23 @@ class AdService {
       ad.dispose();
       loadInterstitialAd();
       finishOnce();
+    }
+  }
+
+  /// Shows an interstitial on the next transition once 5 minutes have elapsed
+  /// since the previous interstitial (skipping the initial launch tap).
+  void trackNavigationAndShow(VoidCallback onComplete) {
+    if (!_isSupportedMobilePlatform) {
+      onComplete();
+      return;
+    }
+
+    _sharedActionCount++;
+    if (_sharedActionCount >= 2 && _canShowNow()) {
+      showInterstitialIfReady(onComplete);
+    } else {
+      preloadInterstitial();
+      onComplete();
     }
   }
 

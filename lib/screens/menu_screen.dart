@@ -84,28 +84,6 @@ class _MenuScreenState extends State<MenuScreen> {
     }
   }
 
-
-  void _showHelpDialog() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Help & Support'),
-        content: const Text(
-          'Need help with your account, posts, or privacy?\n\n'
-          '• Pull down on feeds to refresh content.\n'
-          '• Update your profile anytime from My Profile → Edit.\n'
-          '• If your session gets out of sync, Sign Out and sign back in.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _showAboutDialog() {
     showDialog(
       context: context,
@@ -275,14 +253,14 @@ class _MenuScreenState extends State<MenuScreen> {
                   iconColor: Colors.grey,
                   title: 'Settings',
                   subtitle: 'Account settings and preferences',
-                  onTap: () => context.push('/settings')
+                  onTap: () => context.push('/settings'),
                 ),
                 _buildMenuItem(
                   icon: Icons.help_outline,
                   iconColor: Colors.orange,
                   title: 'Help & Support',
-                  subtitle: 'Get help and tips',
-                  onTap: _showHelpDialog,
+                  subtitle: 'Contact a professional for help',
+                  onTap: () => context.push('/help-support'),
                 ),
                 _buildMenuItem(
                   icon: Icons.info_outline,

@@ -535,8 +535,6 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> _expandedPosts = <String>{};
 
   int _postsLimit = AppConstants.maxPostsInitialLoad;
-  int _navigationCount = 0;
-  DateTime? _lastAdShown;
   LifecycleEventHandler? _lifecycleHandler;
 
   static const Color _feedBg = Color(0xFFF0F2F5);
@@ -559,19 +557,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _postsLimit += AppConstants.postsPerPage;
       });
     }
-  }
-
-  void _maybeShowInterstitial() {
-    if (kIsWeb) return;
-    _navigationCount++;
-    if (_navigationCount % 4 != 0) return;
-
-    final now = DateTime.now();
-    if (_lastAdShown != null && now.difference(_lastAdShown!).inSeconds < 60) {
-      return;
-    }
-    _lastAdShown = now;
-    AdService.instance.showInterstitialAd();
   }
 
   void _setupOnlineStatus() {
@@ -606,11 +591,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isNavigating) return;
     setState(() => _isNavigating = true);
     Future.delayed(AppConstants.buttonLoadingDelay, () {
-      if (mounted) {
-        setState(() => _isNavigating = false);
-        _maybeShowInterstitial();
-        context.push(routeName);
-      }
+      if (!mounted) return;
+      setState(() => _isNavigating = false);
+      AdService.instance.trackNavigationAndShow(() {
+        if (mounted) context.push(routeName);
+      });
     });
   }
 
@@ -673,13 +658,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _navigateToComments(String postId) {
-    _maybeShowInterstitial();
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => HomeCommentsScreen(postId: postId),
-      ),
-    );
+    AdService.instance.trackNavigationAndShow(() {
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => HomeCommentsScreen(postId: postId),
+        ),
+      );
+    });
   }
 
   void _togglePostExpansion(String postId) {
